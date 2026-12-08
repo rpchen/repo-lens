@@ -1,0 +1,1752 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-playing="0">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>跨机 Peer Link 委派、围栏拦截与停止/断链分流推演图</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --canvas-bg: light-dark(#f7f9fc, #0b1120);
+      --canvas-dot: light-dark(#cbd5e1, #1e293b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --ink-subtle: light-dark(#64748b, #94a3b8);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-elevated: light-dark(#ffffff, #15223b);
+      --border: light-dark(#e2e8f0, #253451);
+      --tab-track: light-dark(#e9eef5, #142038);
+      --tab-active-bg: light-dark(#ffffff, #1e2f50);
+      --tab-active-ink: light-dark(#1d4ed8, #93c5fd);
+
+      --blue-accent: light-dark(#2563eb, #60a5fa);
+      --blue-solid: light-dark(#1d4ed8, #2563eb);
+      --blue-border: light-dark(#93c5fd, #1e40af);
+      --blue-tint: light-dark(#eff6ff, #0f1d38);
+      --blue-code: light-dark(#1d4ed8, #93c5fd);
+      --blue-pill-bg: light-dark(#eff6ff, #14264a);
+      --blue-pill-border: light-dark(#bfdbfe, #1d4ed8);
+      --blue-pill-ink: light-dark(#1d4ed8, #bfdbfe);
+      --blue-zone-bg: light-dark(rgba(239, 246, 255, 0.58), rgba(30, 58, 138, 0.16));
+      --blue-zone-border: light-dark(#93c5fd, #2563eb);
+
+      --amber-accent: light-dark(#d97706, #fbbf24);
+      --amber-solid: light-dark(#b45309, #b45309);
+      --amber-border: light-dark(#fcd34d, #92400e);
+      --amber-tint: light-dark(#fffbeb, #241908);
+      --amber-code: light-dark(#b45309, #fcd34d);
+      --amber-pill-bg: light-dark(#fffbeb, #2b1d07);
+      --amber-pill-border: light-dark(#fde68a, #b45309);
+      --amber-pill-ink: light-dark(#b45309, #fde68a);
+      --amber-zone-bg: light-dark(rgba(255, 251, 235, 0.62), rgba(120, 53, 15, 0.16));
+      --amber-zone-border: light-dark(#f59e0b, #b45309);
+
+      --purple-accent: light-dark(#7c3aed, #a78bfa);
+      --purple-solid: light-dark(#6d28d9, #6d28d9);
+      --purple-border: light-dark(#c4b5fd, #5b21b6);
+      --purple-tint: light-dark(#f5f3ff, #1c1233);
+      --purple-code: light-dark(#6d28d9, #c4b5fd);
+      --purple-pill-bg: light-dark(#f5f3ff, #231642);
+      --purple-pill-border: light-dark(#ddd6fe, #6d28d9);
+      --purple-pill-ink: light-dark(#6d28d9, #ddd6fe);
+      --purple-zone-bg: light-dark(rgba(245, 243, 255, 0.62), rgba(76, 29, 149, 0.18));
+      --purple-zone-border: light-dark(#c4b5fd, #7c3aed);
+
+      --green-accent: light-dark(#059669, #34d399);
+      --green-solid: light-dark(#047857, #047857);
+      --green-border: light-dark(#6ee7b7, #065f46);
+      --green-tint: light-dark(#ecfdf5, #08231b);
+      --green-code: light-dark(#047857, #6ee7b7);
+      --green-pill-bg: light-dark(#ecfdf5, #092b21);
+      --green-pill-border: light-dark(#a7f3d0, #059669);
+      --green-pill-ink: light-dark(#047857, #a7f3d0);
+      --green-zone-bg: light-dark(rgba(236, 253, 245, 0.62), rgba(6, 78, 59, 0.17));
+      --green-zone-border: light-dark(#6ee7b7, #059669);
+
+      --red-accent: light-dark(#e11d48, #fb7185);
+      --red-solid: light-dark(#be123c, #be123c);
+      --red-border: light-dark(#fda4af, #9f1239);
+      --red-tint: light-dark(#fff1f2, #2b0d17);
+      --red-code: light-dark(#be123c, #fda4af);
+      --red-pill-bg: light-dark(#fff1f2, #330f1b);
+      --red-pill-border: light-dark(#fecdd3, #be123c);
+      --red-pill-ink: light-dark(#be123c, #fecdd3);
+      --red-zone-bg: light-dark(rgba(255, 241, 242, 0.62), rgba(136, 19, 55, 0.16));
+      --red-zone-border: light-dark(#fda4af, #e11d48);
+
+      --slate-accent: light-dark(#475569, #94a3b8);
+      --slate-solid: light-dark(#475569, #475569);
+      --slate-border: light-dark(#cbd5e1, #334155);
+      --slate-tint: light-dark(#f8fafc, #162238);
+      --slate-pill-bg: light-dark(#f8fafc, #162238);
+      --slate-pill-border: light-dark(#cbd5e1, #334155);
+      --slate-pill-ink: light-dark(#475569, #cbd5e1);
+      --slate-zone-bg: light-dark(rgba(255, 255, 255, 0.66), rgba(15, 23, 42, 0.48));
+      --slate-zone-border: light-dark(#94a3b8, #475569);
+    }
+
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .diagram-shell {
+      position: relative;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 18px 20px;
+    }
+
+    .corner-controls {
+      display: none;
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      gap: 6px;
+      align-items: center;
+      z-index: 10;
+    }
+    html[data-js="1"] .corner-controls { display: inline-flex; }
+    .standalone-only { display: none; }
+    html[data-standalone="1"] .standalone-only { display: inline-flex; }
+    .micro-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-subtle);
+      font: 500 12px/1 var(--font-sans);
+      padding: 6px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      min-block-size: 26px;
+    }
+    @media (hover: hover) {
+      .micro-btn:hover { color: var(--ink); border-color: var(--blue-border); }
+    }
+    .micro-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    .diagram-head {
+      text-align: center;
+      margin-bottom: 10px;
+      padding: 0 92px;
+    }
+    .diagram-head h1 {
+      margin: 0 0 6px;
+      font-size: clamp(20px, 2.5vw, 28px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.22;
+      color: var(--ink);
+    }
+    .subtitle {
+      margin: 0 auto;
+      max-width: 760px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .example-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font: 600 11px/1.2 var(--font-sans);
+      background: var(--amber-pill-bg);
+      border: 1px solid var(--amber-pill-border);
+      color: var(--amber-pill-ink);
+    }
+
+    .step-track-wrap {
+      display: none;
+      justify-content: center;
+      margin-top: 12px;
+    }
+    html[data-js="1"] .step-track-wrap { display: flex; }
+    .step-track {
+      display: inline-flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--tab-track);
+      border: 1px solid var(--border);
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .step-track::-webkit-scrollbar { display: none; }
+    .track-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+    .track-sep {
+      flex: 0 0 auto;
+      width: 1px;
+      height: 16px;
+      border-inline-start: 1px solid var(--border);
+      margin: 0 4px;
+    }
+    .track-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font: 600 12px/1 var(--font-sans);
+      padding: 6px 9px;
+      min-inline-size: 28px;
+      min-block-size: 28px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+    @media (hover: hover) {
+      .track-btn:not([aria-disabled="true"]):hover { color: var(--ink); }
+    }
+    .track-btn[aria-pressed="true"] {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-ink);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+    }
+    .track-btn[aria-disabled="true"] {
+      opacity: 0.36;
+      cursor: not-allowed;
+    }
+    .track-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    .stage-panel { container-type: inline-size; margin-top: 6px; }
+    .stage-scroll-hint {
+      display: none;
+      margin: 0 0 8px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-muted);
+      font: 600 12px/1.35 var(--font-sans);
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    html[data-js="1"] .stage-panel[data-scrollable="1"] .stage-scroll-hint { display: flex; }
+    @container (max-width: 853px) {
+      html:not([data-js="1"]) .stage-scroll-hint { display: flex; }
+    }
+
+    .svg-stage { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .svg-stage:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 8px; }
+    .arch-svg {
+      display: block;
+      width: 100%;
+      min-width: var(--svg-min-w, 0px);
+      height: auto;
+      user-select: none;
+    }
+
+    /* Semantic Domain Zones with cutout dashed border segments */
+    .zone-fill { stroke: none; }
+    .zone-border-seg { fill: none; stroke-width: 1.4; stroke-dasharray: 5 4; stroke-linecap: round; }
+    .zone-pill { stroke-width: 1; }
+    .zone-label { font: 600 11.5px/1 var(--font-sans); letter-spacing: 0.01em; }
+
+    .zone-blue .zone-fill { fill: var(--blue-zone-bg); }
+    .zone-blue .zone-border-seg { stroke: var(--blue-zone-border); }
+    .zone-blue .zone-pill { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .zone-blue .zone-label { fill: var(--blue-pill-ink); }
+
+    .zone-green .zone-fill { fill: var(--green-zone-bg); }
+    .zone-green .zone-border-seg { stroke: var(--green-zone-border); }
+    .zone-green .zone-pill { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .zone-green .zone-label { fill: var(--green-pill-ink); }
+
+    .zone-amber .zone-fill { fill: var(--amber-zone-bg); }
+    .zone-amber .zone-border-seg { stroke: var(--amber-zone-border); }
+    .zone-amber .zone-pill { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .zone-amber .zone-label { fill: var(--amber-pill-ink); }
+
+    .zone-purple .zone-fill { fill: var(--purple-zone-bg); }
+    .zone-purple .zone-border-seg { stroke: var(--purple-zone-border); }
+    .zone-purple .zone-pill { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .zone-purple .zone-label { fill: var(--purple-pill-ink); }
+
+    .zone-red .zone-fill { fill: var(--red-zone-bg); }
+    .zone-red .zone-border-seg { stroke: var(--red-zone-border); }
+    .zone-red .zone-pill { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .zone-red .zone-label { fill: var(--red-pill-ink); }
+
+    .zone-slate .zone-fill { fill: var(--slate-zone-bg); }
+    .zone-slate .zone-border-seg { stroke: var(--slate-zone-border); }
+    .zone-slate .zone-pill { fill: var(--slate-pill-bg); stroke: var(--slate-pill-border); }
+    .zone-slate .zone-label { fill: var(--slate-pill-ink); }
+
+    /* Family Card Anatomy */
+    .card-bg { fill: var(--surface); }
+    .card-border { fill: none; stroke-width: 1.3; }
+    .head-hit { fill: transparent; cursor: help; }
+    .node-head-trigger { outline: none; }
+    .node-head-trigger:focus-visible .head-hit { stroke: var(--blue-accent); stroke-width: 1.8; }
+    .card-title { font: 700 14.2px/1 var(--font-sans); fill: var(--ink); }
+    .card-code { font: 600 11px/1 var(--font-mono); }
+    .card-summary { font: 400 11.5px/1 var(--font-sans); fill: var(--ink-muted); }
+    .card-footer { font: 500 11px/1 var(--font-sans); fill: var(--ink-subtle); }
+
+    .node-blue .card-bar { fill: var(--blue-accent); }
+    .node-blue .card-border { stroke: var(--blue-border); }
+    .node-blue .card-code { fill: var(--blue-code); }
+    .node-purple .card-bar { fill: var(--purple-accent); }
+    .node-purple .card-border { stroke: var(--purple-border); }
+    .node-purple .card-code { fill: var(--purple-code); }
+    .node-green .card-bar { fill: var(--green-accent); }
+    .node-green .card-border { stroke: var(--green-border); }
+    .node-green .card-code { fill: var(--green-code); }
+    .node-amber .card-bar { fill: var(--amber-accent); }
+    .node-amber .card-border { stroke: var(--amber-border); }
+    .node-amber .card-code { fill: var(--amber-code); }
+    .node-red .card-bar { fill: var(--red-accent); }
+    .node-red .card-border { stroke: var(--red-border); }
+    .node-red .card-code { fill: var(--red-code); }
+    .node-slate .card-bar { fill: var(--slate-accent); }
+    .node-slate .card-border { stroke: var(--slate-border); }
+    .node-slate .card-code { fill: var(--ink-muted); }
+
+    .node-group.is-active[data-active-tone="blue"] .card-border { stroke: var(--blue-accent); stroke-width: 1.9; }
+    .node-group.is-active[data-active-tone="green"] .card-border { stroke: var(--green-accent); stroke-width: 1.9; }
+    .node-group.is-active[data-active-tone="amber"] .card-border { stroke: var(--amber-accent); stroke-width: 1.9; }
+    .node-group.is-active[data-active-tone="purple"] .card-border { stroke: var(--purple-accent); stroke-width: 1.9; }
+    .node-group.is-active[data-active-tone="red"] .card-border { stroke: var(--red-accent); stroke-width: 1.9; }
+    .node-group.is-active[data-active-tone="slate"] .card-border { stroke: var(--slate-accent); stroke-width: 1.8; }
+
+    /* Blocks: text, slots, fields, track */
+    .text-block-box { fill: var(--slate-pill-bg); stroke: var(--border); stroke-width: 1; }
+    .block-label { font: 700 11px/1 var(--font-sans); fill: var(--ink-subtle); }
+    .block-body { font: 400 11.4px/1 var(--font-sans); fill: var(--ink-muted); }
+
+    .slot-item { outline: none; }
+    .slot-item[role="button"] { cursor: help; }
+    .slot-box { fill: var(--slate-pill-bg); stroke: var(--border); stroke-width: 1.1; }
+    .slot-kicker { font: 700 10.5px/1 var(--font-sans); fill: var(--ink-subtle); }
+    .slot-title { font: 700 12.2px/1 var(--font-sans); fill: var(--ink); }
+    .slot-title.is-mono { font: 600 11.2px/1 var(--font-mono); }
+    .slot-desc { font: 400 11.2px/1 var(--font-sans); fill: var(--ink-muted); }
+    .slot-item.is-dim { opacity: 0.45; }
+    .slot-item:focus-visible .slot-box { stroke: var(--blue-accent); stroke-width: 2; }
+
+    .slot-item.is-active[data-tone="green"] .slot-box { fill: var(--green-tint); stroke: var(--green-accent); stroke-width: 1.75; }
+    .slot-item.is-active[data-tone="green"] .slot-kicker, .slot-item.is-active[data-tone="green"] .slot-title { fill: var(--green-code); }
+    .slot-item.is-active[data-tone="blue"] .slot-box { fill: var(--blue-tint); stroke: var(--blue-accent); stroke-width: 1.75; }
+    .slot-item.is-active[data-tone="blue"] .slot-kicker, .slot-item.is-active[data-tone="blue"] .slot-title { fill: var(--blue-code); }
+    .slot-item.is-active[data-tone="amber"] .slot-box { fill: var(--amber-tint); stroke: var(--amber-accent); stroke-width: 1.75; }
+    .slot-item.is-active[data-tone="amber"] .slot-kicker, .slot-item.is-active[data-tone="amber"] .slot-title { fill: var(--amber-code); }
+    .slot-item.is-active[data-tone="purple"] .slot-box { fill: var(--purple-tint); stroke: var(--purple-accent); stroke-width: 1.75; }
+    .slot-item.is-active[data-tone="purple"] .slot-kicker, .slot-item.is-active[data-tone="purple"] .slot-title { fill: var(--purple-code); }
+    .slot-item.is-active[data-tone="red"] .slot-box { fill: var(--red-tint); stroke: var(--red-accent); stroke-width: 1.75; }
+    .slot-item.is-active[data-tone="red"] .slot-kicker, .slot-item.is-active[data-tone="red"] .slot-title { fill: var(--red-code); }
+
+    .meta-box { fill: var(--slate-pill-bg); stroke: var(--border); stroke-width: 1.15; }
+    .meta-summary[data-tone="green"] .meta-box { fill: var(--green-tint); stroke: var(--green-border); }
+    .meta-summary[data-tone="blue"] .meta-box { fill: var(--blue-tint); stroke: var(--blue-border); }
+    .meta-summary[data-tone="amber"] .meta-box { fill: var(--amber-tint); stroke: var(--amber-border); }
+    .meta-summary[data-tone="purple"] .meta-box { fill: var(--purple-tint); stroke: var(--purple-border); }
+    .meta-summary[data-tone="red"] .meta-box { fill: var(--red-tint); stroke: var(--red-border); }
+    .meta-label-bg { fill: var(--surface); stroke: var(--border); stroke-width: 0.9; }
+    .meta-label-text { font: 700 10.4px/1 var(--font-sans); fill: var(--ink-muted); }
+    .meta-val-text { font: 700 11.6px/1 var(--font-sans); fill: var(--ink); }
+
+    .state-row-box { fill: var(--slate-pill-bg); stroke: var(--border); stroke-width: 1.1; }
+    .state-row-bar { fill: transparent; }
+    .state-row-key { font: 600 11.2px/1 var(--font-sans); fill: var(--ink-muted); }
+    .state-row-val { font: 700 11.8px/1 var(--font-sans); fill: var(--ink); }
+    .state-row.is-changed[data-tone="green"] .state-row-box { fill: var(--green-tint); stroke: var(--green-border); }
+    .state-row.is-changed[data-tone="green"] .state-row-bar { fill: var(--green-accent); }
+    .state-row.is-changed[data-tone="blue"] .state-row-box { fill: var(--blue-tint); stroke: var(--blue-border); }
+    .state-row.is-changed[data-tone="blue"] .state-row-bar { fill: var(--blue-accent); }
+    .state-row.is-changed[data-tone="amber"] .state-row-box { fill: var(--amber-tint); stroke: var(--amber-border); }
+    .state-row.is-changed[data-tone="amber"] .state-row-bar { fill: var(--amber-accent); }
+    .state-row.is-changed[data-tone="purple"] .state-row-box { fill: var(--purple-tint); stroke: var(--purple-border); }
+    .state-row.is-changed[data-tone="purple"] .state-row-bar { fill: var(--purple-accent); }
+    .state-row.is-changed[data-tone="red"] .state-row-box { fill: var(--red-tint); stroke: var(--red-border); }
+    .state-row.is-changed[data-tone="red"] .state-row-bar { fill: var(--red-accent); }
+
+    .status-pill-bg { stroke-width: 1; }
+    .status-pill-text { font: 700 10.6px/1 var(--font-mono); }
+    .status-pill[data-tone="green"] .status-pill-bg { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .status-pill[data-tone="green"] .status-pill-text { fill: var(--green-pill-ink); }
+    .status-pill[data-tone="blue"] .status-pill-bg { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .status-pill[data-tone="blue"] .status-pill-text { fill: var(--blue-pill-ink); }
+    .status-pill[data-tone="amber"] .status-pill-bg { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .status-pill[data-tone="amber"] .status-pill-text { fill: var(--amber-pill-ink); }
+    .status-pill[data-tone="purple"] .status-pill-bg { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .status-pill[data-tone="purple"] .status-pill-text { fill: var(--purple-pill-ink); }
+    .status-pill[data-tone="red"] .status-pill-bg { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .status-pill[data-tone="red"] .status-pill-text { fill: var(--red-pill-ink); }
+    .status-pill[data-tone="slate"] .status-pill-bg { fill: var(--slate-pill-bg); stroke: var(--slate-pill-border); }
+    .status-pill[data-tone="slate"] .status-pill-text { fill: var(--slate-pill-ink); }
+
+    .track-heading { font: 700 11px/1 var(--font-sans); fill: var(--ink-subtle); }
+    .exec-slot-box { fill: var(--slate-pill-bg); stroke: var(--border); stroke-width: 1.1; }
+    .exec-slot-bar { fill: transparent; }
+    .exec-slot-tag { font: 700 10.5px/1 var(--font-mono); fill: var(--ink-muted); }
+    .exec-slot-text { font: 700 11.8px/1 var(--font-sans); fill: var(--ink); }
+    .exec-slot-sub { font: 400 10.6px/1 var(--font-sans); fill: var(--ink-muted); }
+
+    .exec-slot[data-kind="empty"] .exec-slot-box { fill: transparent; stroke-dasharray: 4 3; opacity: 0.65; }
+    .exec-slot[data-kind="empty"] .exec-slot-tag, .exec-slot[data-kind="empty"] .exec-slot-text { fill: var(--ink-subtle); font-weight: 500; }
+    .exec-slot[data-kind="kept"] .exec-slot-box { fill: var(--surface); stroke: var(--slate-border); }
+    .exec-slot[data-kind="kept"] .exec-slot-bar { fill: var(--slate-accent); }
+
+    .exec-slot[data-kind="active"][data-tone="green"] .exec-slot-box { fill: var(--green-tint); stroke: var(--green-accent); stroke-width: 1.45; }
+    .exec-slot[data-kind="active"][data-tone="green"] .exec-slot-bar { fill: var(--green-accent); }
+    .exec-slot[data-kind="active"][data-tone="green"] .exec-slot-tag { fill: var(--green-code); }
+    .exec-slot[data-kind="active"][data-tone="blue"] .exec-slot-box { fill: var(--blue-tint); stroke: var(--blue-accent); stroke-width: 1.45; }
+    .exec-slot[data-kind="active"][data-tone="blue"] .exec-slot-bar { fill: var(--blue-accent); }
+    .exec-slot[data-kind="active"][data-tone="blue"] .exec-slot-tag { fill: var(--blue-code); }
+    .exec-slot[data-kind="active"][data-tone="amber"] .exec-slot-box { fill: var(--amber-tint); stroke: var(--amber-accent); stroke-width: 1.45; }
+    .exec-slot[data-kind="active"][data-tone="amber"] .exec-slot-bar { fill: var(--amber-accent); }
+    .exec-slot[data-kind="active"][data-tone="amber"] .exec-slot-tag { fill: var(--amber-code); }
+    .exec-slot[data-kind="active"][data-tone="purple"] .exec-slot-box { fill: var(--purple-tint); stroke: var(--purple-accent); stroke-width: 1.45; }
+    .exec-slot[data-kind="active"][data-tone="purple"] .exec-slot-bar { fill: var(--purple-accent); }
+    .exec-slot[data-kind="active"][data-tone="purple"] .exec-slot-tag { fill: var(--purple-code); }
+    .exec-slot[data-kind="active"][data-tone="red"] .exec-slot-box { fill: var(--red-tint); stroke: var(--red-accent); stroke-width: 1.45; }
+    .exec-slot[data-kind="active"][data-tone="red"] .exec-slot-bar { fill: var(--red-accent); }
+    .exec-slot[data-kind="active"][data-tone="red"] .exec-slot-tag { fill: var(--red-code); }
+    .exec-slot[data-kind="active"][data-tone="slate"] .exec-slot-box { fill: var(--slate-tint); stroke: var(--slate-accent); stroke-width: 1.35; }
+    .exec-slot[data-kind="active"][data-tone="slate"] .exec-slot-bar { fill: var(--slate-accent); }
+
+    /* Corridor Edges & Controlled Solid Capsules */
+    .edge-base { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: 0.72; }
+    .edge-active-wrap { opacity: 0; pointer-events: none; }
+    .edge-group.is-active .edge-base { opacity: 0.14; }
+    .edge-group.is-active .edge-active-wrap { opacity: 1; pointer-events: auto; }
+
+    .edge-track { fill: none; stroke-width: 2; stroke-dasharray: 6 4; stroke-linecap: round; }
+    .particle-halo { opacity: 0.28; }
+    .particle-core { stroke: var(--surface); stroke-width: 1.1; }
+
+    .edge-blue .edge-track { stroke: var(--blue-accent); }
+    .edge-blue .edge-start, .edge-blue .particle-halo, .edge-blue .particle-core { fill: var(--blue-accent); }
+    .edge-blue .capsule-pill { fill: var(--blue-solid); stroke: var(--blue-accent); }
+    .marker-blue { fill: var(--blue-accent); }
+
+    .edge-green .edge-track { stroke: var(--green-accent); }
+    .edge-green .edge-start, .edge-green .particle-halo, .edge-green .particle-core { fill: var(--green-accent); }
+    .edge-green .capsule-pill { fill: var(--green-solid); stroke: var(--green-accent); }
+    .marker-green { fill: var(--green-accent); }
+
+    .edge-amber .edge-track { stroke: var(--amber-accent); }
+    .edge-amber .edge-start, .edge-amber .particle-halo, .edge-amber .particle-core { fill: var(--amber-accent); }
+    .edge-amber .capsule-pill { fill: var(--amber-solid); stroke: var(--amber-accent); }
+    .marker-amber { fill: var(--amber-accent); }
+
+    .edge-purple .edge-track { stroke: var(--purple-accent); }
+    .edge-purple .edge-start, .edge-purple .particle-halo, .edge-purple .particle-core { fill: var(--purple-accent); }
+    .edge-purple .capsule-pill { fill: var(--purple-solid); stroke: var(--purple-accent); }
+    .marker-purple { fill: var(--purple-accent); }
+
+    .edge-red .edge-track { stroke: var(--red-accent); }
+    .edge-red .edge-start, .edge-red .particle-halo, .edge-red .particle-core { fill: var(--red-accent); }
+    .edge-red .capsule-pill { fill: var(--red-solid); stroke: var(--red-accent); }
+    .marker-red { fill: var(--red-accent); }
+
+    .edge-slate .edge-track { stroke: var(--slate-accent); }
+    .edge-slate .edge-start, .edge-slate .particle-halo, .edge-slate .particle-core { fill: var(--slate-accent); }
+    .edge-slate .capsule-pill { fill: var(--slate-solid); stroke: var(--slate-accent); }
+    .marker-slate { fill: var(--slate-accent); }
+
+    .msg-capsule { cursor: help; outline: none; }
+    .capsule-pill { stroke-width: 1; filter: url(#capsule-shadow); }
+    .capsule-text { font: 700 11.4px/1 var(--font-sans); fill: #ffffff; letter-spacing: 0.01em; }
+    .msg-capsule:focus-visible .capsule-pill { stroke-width: 2.2; }
+
+    /* Unified motion: particles & dash flow ONLY when playing && !reduced-motion */
+    .edge-particle { display: none; }
+    html[data-playing="1"] .edge-group.is-active .edge-particle { display: inline; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      html[data-playing="1"] .edge-group.is-active .edge-track { animation: scenarioDashFlow 1.1s linear infinite; }
+      .edge-group.is-active.just-entered .msg-capsule { animation: scenarioCapIn 240ms cubic-bezier(0.22, 1, 0.36, 1) var(--hop-delay, 0ms) both; }
+      .edge-group.is-active.is-rtl.just-entered .msg-capsule { animation: scenarioCapInRtl 240ms cubic-bezier(0.22, 1, 0.36, 1) var(--hop-delay, 0ms) both; }
+      .exec-slot.just-updated { animation: scenarioSlotPulse 320ms ease 220ms both; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .edge-track, .msg-capsule, .exec-slot { animation: none !important; }
+      .edge-particle { display: none !important; }
+    }
+    @keyframes scenarioDashFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+    @keyframes scenarioCapIn { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: translateX(0); } }
+    @keyframes scenarioCapInRtl { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: translateX(0); } }
+    @keyframes scenarioSlotPulse { 0% { opacity: 0.4; } 100% { opacity: 1; } }
+
+    .step-strip {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 9px 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 90%, transparent);
+    }
+    .step-strip-main {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex: 1 1 340px;
+      min-width: 0;
+    }
+    .step-tag {
+      flex: 0 0 auto;
+      font: 700 11px/1.2 var(--font-mono);
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .step-tag[data-tone="green"] { background: var(--green-pill-bg); border-color: var(--green-pill-border); color: var(--green-pill-ink); }
+    .step-tag[data-tone="blue"] { background: var(--blue-pill-bg); border-color: var(--blue-pill-border); color: var(--blue-pill-ink); }
+    .step-tag[data-tone="amber"] { background: var(--amber-pill-bg); border-color: var(--amber-pill-border); color: var(--amber-pill-ink); }
+    .step-tag[data-tone="purple"] { background: var(--purple-pill-bg); border-color: var(--purple-pill-border); color: var(--purple-pill-ink); }
+    .step-tag[data-tone="red"] { background: var(--red-pill-bg); border-color: var(--red-pill-border); color: var(--red-pill-ink); }
+    .step-tag[data-tone="slate"] { background: var(--slate-pill-bg); border-color: var(--slate-pill-border); color: var(--slate-pill-ink); }
+
+    .step-caption { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-muted); }
+    .step-caption strong { color: var(--ink); font-weight: 700; }
+
+    .mech-link-btn {
+      flex: 0 0 auto;
+      appearance: none;
+      font: 600 11.5px/1.2 var(--font-mono);
+      padding: 4px 10px;
+      min-block-size: 26px;
+      border-radius: 999px;
+      border: 1px solid var(--blue-pill-border);
+      background: var(--blue-pill-bg);
+      color: var(--blue-pill-ink);
+      cursor: pointer;
+    }
+    .mech-link-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    /* WCAG 1.4.13 Floating Popover */
+    .popover {
+      position: fixed;
+      z-index: 60;
+      width: min(360px, calc(100% - 24px));
+      max-height: min(440px, calc(100vh - 24px));
+      overflow-y: auto;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px 17px 14px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 3px 10px rgba(15, 23, 42, 0.08);
+      color: var(--ink);
+    }
+    .popover[hidden] { display: none; }
+    .pop-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .pop-title { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--ink); }
+    .pop-close {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-muted);
+      border-radius: 6px;
+      min-inline-size: 24px;
+      min-block-size: 24px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .pop-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 9px; }
+    .pop-pills[hidden] { display: none; }
+    .pop-pill { display: inline-block; font: 600 11px/1.25 var(--font-mono); padding: 2px 7px; border-radius: 6px; border: 1px solid transparent; }
+    .pop-pill.pill-blue { background: var(--blue-pill-bg); border-color: var(--blue-pill-border); color: var(--blue-pill-ink); }
+    .pop-pill.pill-amber { background: var(--amber-pill-bg); border-color: var(--amber-pill-border); color: var(--amber-pill-ink); }
+    .pop-pill.pill-purple { background: var(--purple-pill-bg); border-color: var(--purple-pill-border); color: var(--purple-pill-ink); }
+    .pop-pill.pill-green { background: var(--green-pill-bg); border-color: var(--green-pill-border); color: var(--green-pill-ink); }
+    .pop-pill.pill-red { background: var(--red-pill-bg); border-color: var(--red-pill-border); color: var(--red-pill-ink); }
+    .pop-pill.pill-slate { background: var(--slate-pill-bg); border-color: var(--slate-pill-border); color: var(--slate-pill-ink); }
+    .pop-example {
+      margin: 0 0 9px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--amber-pill-border);
+      background: var(--amber-pill-bg);
+      color: var(--amber-pill-ink);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .pop-example[hidden] { display: none; }
+    .pop-body { margin: 0 0 10px; font-size: 12.8px; line-height: 1.6; color: var(--ink-muted); }
+    .pop-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+    .pop-sources[hidden] { display: none; }
+    .pop-source-row { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+    .pop-source-link { font: 600 12.5px/1.3 var(--font-sans); color: var(--blue-accent); text-decoration: none; }
+    .pop-source-link:hover { text-decoration: underline; }
+    .pop-source-link:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 3px; }
+    .pop-source-loc { display: none; font: 400 11px/1.35 var(--font-mono); color: var(--ink-subtle); overflow-wrap: anywhere; }
+    html[data-view="audit"] .pop-sources { border-top: 1px solid var(--border); padding-top: 10px; flex-direction: column; align-items: flex-start; gap: 6px; }
+    html[data-view="audit"] .pop-source-loc { display: inline; }
+
+    /* Source index + full chronological no-JS reader */
+    #diagram-source-index {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 90%, transparent);
+      padding: 10px 14px;
+    }
+    #diagram-source-index > summary {
+      cursor: pointer;
+      font: 600 12.5px/1.4 var(--font-sans);
+      color: var(--ink-muted);
+      list-style-position: inside;
+    }
+    html[data-view="audit"] #diagram-source-index > summary {
+      color: var(--amber-code);
+      outline: 2px solid var(--amber-accent);
+      outline-offset: 4px;
+      border-radius: 6px;
+    }
+    .idx-section-title {
+      margin: 12px 0 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-subtle);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .idx-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .idx-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 10px 12px;
+    }
+    .idx-title { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--ink); }
+    .idx-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .idx-pill { font: 600 10.8px/1.2 var(--font-mono); padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border); color: var(--ink-muted); }
+    .idx-desc { margin: 0 0 8px; font-size: 12px; line-height: 1.55; color: var(--ink-muted); }
+    .idx-cites { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+    .idx-cites a.cite, .idx-cites a.ref-link { color: var(--blue-accent); text-decoration: none; font-family: var(--font-mono); overflow-wrap: anywhere; }
+    .idx-cites a.ref-link { font-family: var(--font-sans); }
+    .idx-cites a.cite:hover, .idx-cites a.ref-link:hover { text-decoration: underline; }
+    .idx-nocite { color: var(--ink-subtle); font-size: 11px; }
+
+    .reader-steps {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .reader-step {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .reader-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 5px; }
+    .reader-caption { margin: 0 0 6px; color: var(--ink-muted); line-height: 1.55; }
+    .reader-mechs, .reader-deltas, .reader-empty { margin: 4px 0 0; color: var(--ink-muted); line-height: 1.5; }
+    .reader-mech-link { color: var(--blue-accent); text-decoration: none; font-weight: 600; }
+    .reader-mech-link:hover { text-decoration: underline; }
+    .reader-hops { margin: 5px 0 0 18px; padding: 0; color: var(--ink); line-height: 1.55; }
+
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+
+    @media (max-width: 680px) {
+      .diagram-head { padding: 0; }
+      .corner-controls { position: static; justify-content: flex-end; margin-bottom: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="diagram-shell" data-diagram-id="f12-peer-delegation-scenario" data-diagram-kind="interactive-scenario" data-geometry-contract="1" data-citation-mode="v3-strict" data-step-count="7">
+    <div class="corner-controls">
+      <button type="button" id="toggle-theme" class="micro-btn standalone-only">切换明暗</button>
+    </div>
+
+    <header class="diagram-head">
+      <h1 id="hero-title">跨机 Peer Link 委派、围栏拦截与停止/断链分流推演图</h1>
+      <p id="hero-subtitle" class="subtitle">
+        <span class="example-pill">示意场景：环境 A 委派子任务给环境 B（受限链接）</span>
+        <span>点击步进或播放，同屏对照 worktree 早返、围栏拦截、掉线重试、撤链不发 Stop 与父停补发 Stop</span>
+      </p>
+      <div class="step-track-wrap">
+        <div class="step-track" id="step-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="场景推演步进控制" aria-controls="scenario-svg-stage">
+          <div class="track-group" role="group" aria-label="顺序步进">
+            <button type="button" class="track-btn" id="btn-prev" aria-label="上一步">←</button>
+            <button type="button" class="track-btn" id="toggle-motion" aria-pressed="false" aria-label="自动播放推演">▶ 播放</button>
+            <button type="button" class="track-btn" id="btn-next" aria-label="下一步">→</button>
+          </div>
+          <span class="track-sep" role="separator" aria-orientation="vertical"></span>
+          <div class="track-group" role="group" aria-label="步骤切换">
+            <button type="button" class="track-btn step-jump" data-step-index="0" data-step-id="s1-ready" aria-pressed="true" aria-current="step">1. 待命</button><button type="button" class="track-btn step-jump" data-step-index="1" data-step-id="s2-worktree-refuse" aria-pressed="false">2. worktree早返</button><button type="button" class="track-btn step-jump" data-step-index="2" data-step-id="s3-delegate-start" aria-pressed="false">3. 启动子线程</button><button type="button" class="track-btn step-jump" data-step-index="3" data-step-id="s4-fence-block" aria-pressed="false">4. 围栏拦截</button><button type="button" class="track-btn step-jump" data-step-index="4" data-step-id="s5-disconnect-compare" aria-pressed="false">5. 掉线vs撤链</button><button type="button" class="track-btn step-jump" data-step-index="5" data-step-id="s6-parent-stop" aria-pressed="false">6. 父停传Stop</button><button type="button" class="track-btn step-jump" data-step-index="6" data-step-id="s7-b-stopped" aria-pressed="false">7. 确认停下</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section class="stage-panel" id="stage-panel">
+      <p class="stage-scroll-hint">画布较宽，可左右滑动查看完整推演 ↔</p>
+      <div class="svg-stage" id="scenario-svg-stage" tabindex="0" aria-label="跨机 Peer Link 委派、围栏拦截与停止/断链分流推演图画布">
+        <svg class="arch-svg" viewBox="0 0 1205 499" data-min-readable-width="855" style="--svg-min-w: 855px" role="img" aria-label="跨机 Peer Link 委派、围栏拦截与停止/断链分流推演图">
+          <defs>
+            <filter id="card-shadow" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.07"/></filter>
+            <filter id="capsule-shadow" x="-10%" y="-25%" width="120%" height="170%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.22"/></filter>
+            <clipPath id="clip-node-node-a"><rect x="32" y="60" width="231" height="405" rx="12"/></clipPath>
+        <clipPath id="clip-node-node-link"><rect x="533" y="140" width="212" height="244" rx="12"/></clipPath>
+        <clipPath id="clip-node-node-b"><rect x="959" y="140" width="214" height="244" rx="12"/></clipPath>
+            <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-blue"/></marker>
+        <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-amber"/></marker>
+        <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-purple"/></marker>
+        <marker id="arrow-green" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-green"/></marker>
+        <marker id="arrow-red" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-red"/></marker>
+        <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-slate"/></marker>
+          </defs>
+          <g class="layer-zones"><g class="zone zone-blue" data-zone-id="z-a" data-logic-x="16.0" data-logic-y="28.0" data-logic-w="263.0" data-logic-h="453.0">
+  <rect class="zone-fill" x="16.0" y="28.0" width="263.0" height="453.0" rx="14"/>
+  <line class="zone-border-seg" data-zone-id="z-a" data-seg-index="0" x1="30.0" y1="28.0" x2="265.0" y2="28.0"/><line class="zone-border-seg" data-zone-id="z-a" data-seg-index="1" x1="30.0" y1="481.0" x2="265.0" y2="481.0"/><line class="zone-border-seg" data-zone-id="z-a" data-seg-index="2" x1="16.0" y1="42.0" x2="16.0" y2="467.0"/><line class="zone-border-seg" data-zone-id="z-a" data-seg-index="3" x1="279.0" y1="42.0" x2="279.0" y2="252.0"/><line class="zone-border-seg" data-zone-id="z-a" data-seg-index="4" x1="279.0" y1="306.0" x2="279.0" y2="467.0"/>
+  <rect class="zone-pill" x="32.0" y="16.0" width="78.0" height="24.0" rx="12"/>
+  <text class="zone-label" x="71.0" y="32.0" text-anchor="middle">发起端 A</text>
+</g>
+<g class="zone zone-green" data-zone-id="z-b" data-logic-x="517.0" data-logic-y="108.0" data-logic-w="672.0" data-logic-h="292.0">
+  <rect class="zone-fill" x="517.0" y="108.0" width="672.0" height="292.0" rx="14"/>
+  <line class="zone-border-seg" data-zone-id="z-b" data-seg-index="0" x1="531.0" y1="108.0" x2="1175.0" y2="108.0"/><line class="zone-border-seg" data-zone-id="z-b" data-seg-index="1" x1="531.0" y1="400.0" x2="1175.0" y2="400.0"/><line class="zone-border-seg" data-zone-id="z-b" data-seg-index="2" x1="517.0" y1="122.0" x2="517.0" y2="251.0"/><line class="zone-border-seg" data-zone-id="z-b" data-seg-index="3" x1="517.0" y1="305.0" x2="517.0" y2="386.0"/><line class="zone-border-seg" data-zone-id="z-b" data-seg-index="4" x1="1189.0" y1="122.0" x2="1189.0" y2="386.0"/>
+  <rect class="zone-pill" x="533.0" y="96.0" width="229.0" height="24.0" rx="12"/>
+  <text class="zone-label" x="647.5" y="112.0" text-anchor="middle">跨机边界与接收端 B（受围栏约束）</text>
+</g></g>
+          <g class="layer-edges"><g class="edge-group edge-green" data-edge-id="e-a-to-link-run" data-from="node-a" data-to="node-link" data-tone="green" data-is-reverse="0" data-cap-cx="398.0" data-cap-cy="264.0">
+  <path class="edge-base" d="M 263 279 L 303 279 L 303 264 L 493 264 L 493 278 L 531.8 278"/>
+  <g class="edge-active-wrap">
+    <circle class="edge-start" cx="263.0" cy="279.0" r="3.6"/>
+    <path class="edge-track" d="M 263 279 L 303 279 L 303 264 L 493 264 L 493 278 L 531.8 278" marker-end="url(#arrow-green)"/>
+    <g class="edge-particle">
+      <circle class="particle-halo" r="6.5"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 263 279 L 303 279 L 303 264 L 493 264 L 493 278 L 531.8 278"/></circle>
+      <circle class="particle-core" r="3.1"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 263 279 L 303 279 L 303 264 L 493 264 L 493 278 L 531.8 278"/></circle>
+    </g>
+    <g class="msg-capsule" data-edge-id="e-a-to-link-run" data-owner-id="" data-hop-id="" data-handle="" data-payload="" tabindex="-1" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="消息：委派/探测">
+      <rect class="capsule-pill" x="354.0" y="250.0" width="88.0" height="28" rx="14"/>
+      <text class="capsule-text" x="398.0" y="268.0" text-anchor="middle">委派/探测</text>
+    </g>
+  </g>
+</g>
+<g class="edge-group edge-amber" data-edge-id="e-a-to-link-stop" data-from="node-a" data-to="node-link" data-tone="amber" data-is-reverse="0" data-cap-cx="398.0" data-cap-cy="216.0">
+  <path class="edge-base" d="M 263 263 L 291 263 L 291 216 L 505 216 L 505 262 L 531.8 262"/>
+  <g class="edge-active-wrap">
+    <circle class="edge-start" cx="263.0" cy="263.0" r="3.6"/>
+    <path class="edge-track" d="M 263 263 L 291 263 L 291 216 L 505 216 L 505 262 L 531.8 262" marker-end="url(#arrow-amber)"/>
+    <g class="edge-particle">
+      <circle class="particle-halo" r="6.5"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 263 263 L 291 263 L 291 216 L 505 216 L 505 262 L 531.8 262"/></circle>
+      <circle class="particle-core" r="3.1"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 263 263 L 291 263 L 291 216 L 505 216 L 505 262 L 531.8 262"/></circle>
+    </g>
+    <g class="msg-capsule" data-edge-id="e-a-to-link-stop" data-owner-id="" data-hop-id="" data-handle="" data-payload="" tabindex="-1" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="消息：传 Stop">
+      <rect class="capsule-pill" x="354.0" y="202.0" width="88.0" height="28" rx="14"/>
+      <text class="capsule-text" x="398.0" y="220.0" text-anchor="middle">传 Stop</text>
+    </g>
+  </g>
+</g>
+<g class="edge-group edge-purple is-rtl" data-edge-id="e-link-to-a" data-from="node-link" data-to="node-a" data-tone="purple" data-is-reverse="1" data-cap-cx="398.0" data-cap-cy="312.0">
+  <path class="edge-base" d="M 533 294 L 481 294 L 481 312 L 315 312 L 315 295 L 264.2 295"/>
+  <g class="edge-active-wrap">
+    <circle class="edge-start" cx="533.0" cy="294.0" r="3.6"/>
+    <path class="edge-track" d="M 533 294 L 481 294 L 481 312 L 315 312 L 315 295 L 264.2 295" marker-end="url(#arrow-purple)"/>
+    <g class="edge-particle">
+      <circle class="particle-halo" r="6.5"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 533 294 L 481 294 L 481 312 L 315 312 L 315 295 L 264.2 295"/></circle>
+      <circle class="particle-core" r="3.1"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 533 294 L 481 294 L 481 312 L 315 312 L 315 295 L 264.2 295"/></circle>
+    </g>
+    <g class="msg-capsule" data-edge-id="e-link-to-a" data-owner-id="" data-hop-id="" data-handle="" data-payload="" tabindex="-1" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="消息：回传状态">
+      <rect class="capsule-pill" x="354.0" y="298.0" width="88.0" height="28" rx="14"/>
+      <text class="capsule-text" x="398.0" y="316.0" text-anchor="middle">回传状态</text>
+    </g>
+  </g>
+</g>
+<g class="edge-group edge-green" data-edge-id="e-link-to-b" data-from="node-link" data-to="node-b" data-tone="green" data-is-reverse="0" data-cap-cx="852.0" data-cap-cy="216.0" data-intra-zone="z-b">
+  <path class="edge-base" d="M 745 262 L 757 262 L 757 216 L 947 216 L 947 262 L 957.8 262"/>
+  <g class="edge-active-wrap">
+    <circle class="edge-start" cx="745.0" cy="262.0" r="3.6"/>
+    <path class="edge-track" d="M 745 262 L 757 262 L 757 216 L 947 216 L 947 262 L 957.8 262" marker-end="url(#arrow-green)"/>
+    <g class="edge-particle">
+      <circle class="particle-halo" r="6.5"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 745 262 L 757 262 L 757 216 L 947 216 L 947 262 L 957.8 262"/></circle>
+      <circle class="particle-core" r="3.1"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 745 262 L 757 262 L 757 216 L 947 216 L 947 262 L 957.8 262"/></circle>
+    </g>
+    <g class="msg-capsule" data-edge-id="e-link-to-b" data-owner-id="" data-hop-id="" data-handle="" data-payload="" tabindex="-1" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="消息：下发指令">
+      <rect class="capsule-pill" x="808.0" y="202.0" width="88.0" height="28" rx="14"/>
+      <text class="capsule-text" x="852.0" y="220.0" text-anchor="middle">下发指令</text>
+    </g>
+  </g>
+</g>
+<g class="edge-group edge-amber is-rtl" data-edge-id="e-b-to-link" data-from="node-b" data-to="node-link" data-tone="amber" data-is-reverse="1" data-cap-cx="852.0" data-cap-cy="264.0" data-intra-zone="z-b">
+  <path class="edge-base" d="M 959 278 L 935 278 L 935 264 L 769 264 L 769 278 L 746.2 278"/>
+  <g class="edge-active-wrap">
+    <circle class="edge-start" cx="959.0" cy="278.0" r="3.6"/>
+    <path class="edge-track" d="M 959 278 L 935 278 L 935 264 L 769 264 L 769 278 L 746.2 278" marker-end="url(#arrow-amber)"/>
+    <g class="edge-particle">
+      <circle class="particle-halo" r="6.5"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 959 278 L 935 278 L 935 264 L 769 264 L 769 278 L 746.2 278"/></circle>
+      <circle class="particle-core" r="3.1"><animateMotion dur="1.35s" repeatCount="indefinite" path="M 959 278 L 935 278 L 935 264 L 769 264 L 769 278 L 746.2 278"/></circle>
+    </g>
+    <g class="msg-capsule" data-edge-id="e-b-to-link" data-owner-id="" data-hop-id="" data-handle="" data-payload="" tabindex="-1" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="消息：请求/回写">
+      <rect class="capsule-pill" x="808.0" y="250.0" width="88.0" height="28" rx="14"/>
+      <text class="capsule-text" x="852.0" y="268.0" text-anchor="middle">请求/回写</text>
+    </g>
+  </g>
+</g></g>
+          <g class="layer-nodes"><g class="node-group node-blue is-active" data-node-id="node-a" data-item-id="node:node-a" data-active-tone="blue" filter="url(#card-shadow)">
+  <rect class="card-bg" x="32" y="60" width="231" height="405" rx="12"/>
+  <rect class="card-bar" x="32" y="60" width="231" height="4.5" clip-path="url(#clip-node-node-a)"/>
+  <rect class="card-border" x="32" y="60" width="231" height="405" rx="12"/>
+  <g class="node-head-trigger" data-owner-id="node:node-a" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看部件：父线程与任务表">
+    <rect class="head-hit" x="36" y="66" width="223" height="48" rx="8"/>
+    <text class="card-title" data-avail-x="44" data-avail-y="72" data-avail-w="110" data-avail-h="22" x="46" y="90">父线程与任务表</text>
+    <text class="card-code" data-avail-x="44" data-avail-y="94" data-avail-w="207" data-avail-h="16" x="46" y="107">RemoteDelegation</text>
+    <g class="status-pill head-badge" data-field-key="aTaskState" data-tone="slate">
+      <rect class="status-pill-bg" x="164" y="74" width="89" height="22" rx="11"/>
+      <text class="status-pill-text" data-avail-x="168" data-avail-y="76" data-avail-w="81" data-avail-h="18" x="208.5" y="88.5" text-anchor="middle">idle</text>
+    </g>
+  </g>
+  <g class="slot-item" data-slot-id="slot-wt" data-tone="red" data-owner-id="mech:M1" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看机制：worktree 早返">
+    <rect class="slot-box" x="44" y="120" width="207" height="73" rx="9"/>
+    <text class="slot-kicker" x="54" y="140">① 试 worktree</text>
+    <text class="slot-title" data-avail-x="52" data-avail-y="144" data-avail-w="191" data-avail-h="18" x="54" y="158">worktree 早返</text>
+    <text class="slot-desc" x="54" y="176">远端缺提交拒收</text>
+  </g>
+  <g class="slot-item" data-slot-id="slot-run" data-tone="green" data-owner-id="mech:M2" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看机制：checkout 启动">
+    <rect class="slot-box" x="44" y="201" width="207" height="73" rx="9"/>
+    <text class="slot-kicker" x="54" y="221">② 正常委派</text>
+    <text class="slot-title" data-avail-x="52" data-avail-y="225" data-avail-w="191" data-avail-h="18" x="54" y="239">checkout 启动</text>
+    <text class="slot-desc" x="54" y="257">落盘并 follow</text>
+  </g>
+  <g class="slot-item" data-slot-id="slot-stop" data-tone="amber" data-owner-id="mech:M5" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看机制：重连传 Stop">
+    <rect class="slot-box" x="44" y="282" width="207" height="73" rx="9"/>
+    <text class="slot-kicker" x="54" y="302">③ 父停停止</text>
+    <text class="slot-title" data-avail-x="52" data-avail-y="306" data-avail-w="191" data-avail-h="18" x="54" y="320">重连传 Stop</text>
+    <text class="slot-desc" x="54" y="338">可达有权才停</text>
+  </g>
+  <g class="field-item state-row" data-field-key="aTaskState" data-tone="slate">
+    <rect class="state-row-box" x="44" y="365" width="207" height="36" rx="8"/>
+    <rect class="state-row-bar" x="44" y="365" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="55" y="387">A 任务态</text>
+    <g class="status-pill" data-tone="slate">
+      <rect class="status-pill-bg" x="153" y="372" width="90" height="22" rx="11"/>
+      <text class="status-pill-text field-val" data-avail-x="157" data-avail-y="374" data-avail-w="82" data-avail-h="18" x="198.0" y="386.5" text-anchor="middle">idle</text>
+    </g>
+  </g>
+  <g class="field-item state-row" data-field-key="aFollowAction" data-tone="blue">
+    <rect class="state-row-box" x="44" y="407" width="207" height="36" rx="8"/>
+    <rect class="state-row-bar" x="44" y="407" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="55" y="429">A 动作</text>
+    <text class="state-row-val field-val" data-avail-x="56" data-avail-y="413" data-avail-w="185" data-avail-h="22" x="241" y="429" text-anchor="end">父线程运行中</text>
+  </g>
+</g>
+<g class="node-group node-purple is-active" data-node-id="node-link" data-item-id="node:node-link" data-active-tone="purple" filter="url(#card-shadow)">
+  <rect class="card-bg" x="533" y="140" width="212" height="244" rx="12"/>
+  <rect class="card-bar" x="533" y="140" width="212" height="4.5" clip-path="url(#clip-node-node-link)"/>
+  <rect class="card-border" x="533" y="140" width="212" height="244" rx="12"/>
+  <g class="node-head-trigger" data-owner-id="node:node-link" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看部件：对等链接门禁">
+    <rect class="head-hit" x="537" y="146" width="204" height="48" rx="8"/>
+    <text class="card-title" data-avail-x="545" data-avail-y="152" data-avail-w="114" data-avail-h="22" x="547" y="170">对等链接门禁</text>
+    <text class="card-code" data-avail-x="545" data-avail-y="174" data-avail-w="188" data-avail-h="16" x="547" y="187">PeerLinks / /mcp</text>
+    <g class="status-pill head-badge" data-field-key="linkState" data-tone="purple">
+      <rect class="status-pill-bg" x="669" y="154" width="66" height="22" rx="11"/>
+      <text class="status-pill-text" data-avail-x="673" data-avail-y="156" data-avail-w="58" data-avail-h="18" x="702.0" y="168.5" text-anchor="middle">fenced</text>
+    </g>
+  </g>
+  <g class="field-item state-row" data-field-key="linkState" data-tone="purple">
+    <rect class="state-row-box" x="545" y="200" width="188" height="36" rx="8"/>
+    <rect class="state-row-bar" x="545" y="200" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="556" y="222">链接态</text>
+    <g class="status-pill" data-tone="purple">
+      <rect class="status-pill-bg" x="659" y="207" width="66" height="22" rx="11"/>
+      <text class="status-pill-text field-val" data-avail-x="663" data-avail-y="209" data-avail-w="58" data-avail-h="18" x="692.0" y="221.5" text-anchor="middle">fenced</text>
+    </g>
+  </g>
+  <g class="field-item state-row" data-field-key="fenceRule" data-tone="purple">
+    <rect class="state-row-box" x="545" y="242" width="188" height="36" rx="8"/>
+    <rect class="state-row-bar" x="545" y="242" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="556" y="264">围栏裁决</text>
+    <text class="state-row-val field-val" data-avail-x="557" data-avail-y="248" data-avail-w="166" data-avail-h="22" x="723" y="264" text-anchor="end">受限 · 取交集</text>
+  </g>
+  <g class="field-item state-row" data-field-key="offlineRule" data-tone="slate">
+    <rect class="state-row-box" x="545" y="284" width="188" height="36" rx="8"/>
+    <rect class="state-row-bar" x="545" y="284" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="556" y="306">仅掉线</text>
+    <text class="state-row-val field-val" data-avail-x="557" data-avail-y="290" data-avail-w="166" data-avail-h="22" x="723" y="306" text-anchor="end">未断链</text>
+  </g>
+  <g class="field-item state-row" data-field-key="revokeRule" data-tone="slate">
+    <rect class="state-row-box" x="545" y="326" width="188" height="36" rx="8"/>
+    <rect class="state-row-bar" x="545" y="326" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="556" y="348">已撤链</text>
+    <text class="state-row-val field-val" data-avail-x="557" data-avail-y="332" data-avail-w="166" data-avail-h="22" x="723" y="348" text-anchor="end">链接有效</text>
+  </g>
+</g>
+<g class="node-group node-green" data-node-id="node-b" data-item-id="node:node-b" filter="url(#card-shadow)">
+  <rect class="card-bg" x="959" y="140" width="214" height="244" rx="12"/>
+  <rect class="card-bar" x="959" y="140" width="214" height="4.5" clip-path="url(#clip-node-node-b)"/>
+  <rect class="card-border" x="959" y="140" width="214" height="244" rx="12"/>
+  <g class="node-head-trigger" data-owner-id="node:node-b" tabindex="0" role="button" aria-controls="node-popover" aria-expanded="false" aria-label="查看部件：目标项目子线程">
+    <rect class="head-hit" x="963" y="146" width="206" height="48" rx="8"/>
+    <text class="card-title" data-avail-x="971" data-avail-y="152" data-avail-w="116" data-avail-h="22" x="973" y="170">目标项目子线程</text>
+    <text class="card-code" data-avail-x="971" data-avail-y="174" data-avail-w="190" data-avail-h="16" x="973" y="187">Checkout (B)</text>
+    <g class="status-pill head-badge" data-field-key="bRunState" data-tone="slate">
+      <rect class="status-pill-bg" x="1097" y="154" width="66" height="22" rx="11"/>
+      <text class="status-pill-text" data-avail-x="1101" data-avail-y="156" data-avail-w="58" data-avail-h="18" x="1130.0" y="168.5" text-anchor="middle">idle</text>
+    </g>
+  </g>
+  <g class="field-item state-row" data-field-key="bRunState" data-tone="slate">
+    <rect class="state-row-box" x="971" y="200" width="190" height="36" rx="8"/>
+    <rect class="state-row-bar" x="971" y="200" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="982" y="222">B 线程态</text>
+    <g class="status-pill" data-tone="slate">
+      <rect class="status-pill-bg" x="1087" y="207" width="66" height="22" rx="11"/>
+      <text class="status-pill-text field-val" data-avail-x="1091" data-avail-y="209" data-avail-w="58" data-avail-h="18" x="1120.0" y="221.5" text-anchor="middle">idle</text>
+    </g>
+  </g>
+  <g class="field-item state-row" data-field-key="bOrigin" data-tone="slate">
+    <rect class="state-row-box" x="971" y="242" width="190" height="36" rx="8"/>
+    <rect class="state-row-bar" x="971" y="242" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="982" y="264">来源围栏</text>
+    <text class="state-row-val field-val" data-avail-x="983" data-avail-y="248" data-avail-w="168" data-avail-h="22" x="1151" y="264" text-anchor="end">—</text>
+  </g>
+  <g class="field-item state-row" data-field-key="bWorkspace" data-tone="slate">
+    <rect class="state-row-box" x="971" y="284" width="190" height="36" rx="8"/>
+    <rect class="state-row-bar" x="971" y="284" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="982" y="306">工作区</text>
+    <text class="state-row-val field-val" data-avail-x="983" data-avail-y="290" data-avail-w="168" data-avail-h="22" x="1151" y="306" text-anchor="end">待分配</text>
+  </g>
+  <g class="field-item state-row" data-field-key="bStopOutcome" data-tone="slate">
+    <rect class="state-row-box" x="971" y="326" width="190" height="36" rx="8"/>
+    <rect class="state-row-bar" x="971" y="326" width="3.5" height="36" rx="1.8"/>
+    <text class="state-row-key" x="982" y="348">停止收口</text>
+    <text class="state-row-val field-val" data-avail-x="983" data-avail-y="332" data-avail-w="168" data-avail-h="22" x="1151" y="348" text-anchor="end">—</text>
+  </g>
+</g></g>
+        </svg>
+      </div>
+    </section>
+
+    <div class="step-strip">
+      <div class="step-strip-main">
+        <span class="step-tag" id="step-counter" data-tone="slate">第 1 / 7 步</span>
+        <p class="step-caption" id="step-caption"><strong>前置基线：父线程运行中，受限对等链接就绪：</strong>环境 A 父线程处于活跃运行态，与环境 B 之间已建立非完全权限的对等链接。</p>
+      </div>
+      <button type="button" class="mech-link-btn" id="active-mech-btn" data-popover-ref="mech:M0" aria-controls="node-popover" aria-expanded="false">M0 · 跨机委派前置基线 ↗</button>
+    </div>
+
+    <p class="sr-only" role="status" aria-live="polite" id="live-status"></p>
+
+    <div id="node-popover" class="popover" role="dialog" aria-modal="false" aria-labelledby="pop-title" hidden>
+      <div class="pop-head">
+        <h2 id="pop-title" class="pop-title"></h2>
+        <button type="button" class="pop-close" id="pop-close" aria-label="关闭详情浮窗">✕</button>
+      </div>
+      <div class="pop-pills" id="pop-pills"></div>
+      <div class="pop-example" id="pop-example" hidden></div>
+      <p class="pop-body" id="pop-body"></p>
+      <div class="pop-sources" id="pop-sources" hidden></div>
+    </div>
+
+    <details id="diagram-source-index" open>
+      <summary>机制源码索引与 7 步完整剧本读本（无 JS 完整可读）</summary>
+      <h2 class="idx-section-title">一、部件与系统机制来源索引（真机制层）</h2>
+      <div class="idx-grid">
+        <article class="idx-item" id="idx-node_node-a" data-item-id="node:node-a" data-owner-kind="node">
+  <h3 class="idx-title">父线程与任务表</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue">RemoteDelegation</span></div>
+  <p class="idx-desc">发起端维护远端委派记录并持续 follow，根据网络错误、链接撤销或父线程停止做出截然不同的状态收口。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L269-L315" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="269" data-end="315" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L269-L315</span></a></div>
+</article>
+<article class="idx-item" id="idx-node_node-link" data-item-id="node:node-link" data-owner-kind="node">
+  <h3 class="idx-title">对等链接门禁</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple">PeerLinks / /mcp</span></div>
+  <p class="idx-desc">受限链接在接收端强制打上不可变 linkOrigin 围栏，向下收窄运行模式，并拦截越权全局操作与 pull_request_create。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L222-L232" data-source-id="t3code" data-path="apps/server/src/mcp/McpToolAccess.ts" data-start="222" data-end="232" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/McpToolAccess.ts L222-L232</span></a><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/linkOrigin.ts#L19-L62" data-source-id="t3code" data-path="apps/server/src/mcp/linkOrigin.ts" data-start="19" data-end="62" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/linkOrigin.ts L19-L62</span></a></div>
+</article>
+<article class="idx-item" id="idx-node_node-b" data-item-id="node:node-b" data-owner-kind="node">
+  <h3 class="idx-title">目标项目子线程</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green">Checkout (B)</span></div>
+  <p class="idx-desc">跨机委派直接在目标项目的既有 checkout 中运行（存在并发改同一目录风险），线程携带不可变 linkOrigin 标记。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L369-L412" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="369" data-end="412" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L369-L412</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M0" data-item-id="mech:M0" data-owner-kind="mechanism">
+  <h3 class="idx-title">跨机委派前置基线</h3>
+  <div class="idx-pills"><span class="idx-pill pill-slate">M0</span></div>
+  <p class="idx-desc">守卫：A 父线程处于活跃运行且已配对受限对等链接；效果：B 尚无子线程，A 等待跨机委派调用</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L269-L294" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="269" data-end="294" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L269-L294</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M1" data-item-id="mech:M1" data-owner-kind="mechanism">
+  <h3 class="idx-title">worktree 隔离独立早返拒绝</h3>
+  <div class="idx-pills"><span class="idx-pill pill-red">M1</span></div>
+  <p class="idx-desc">守卫：input.isolation === &#39;worktree&#39;；效果：因远端可能无本地提交而当场拒收，提示改用 t3_thread_launch</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L295-L303" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="295" data-end="303" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L295-L303</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M2" data-item-id="mech:M2" data-owner-kind="mechanism">
+  <h3 class="idx-title">目标项目 checkout 启动并打围栏</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green">M2</span></div>
+  <p class="idx-desc">守卫：省略 worktree 隔离且权限向下取交集；效果：B 写入不可变 linkOrigin 并启动子线程；A 落盘跟踪并开启 follow</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L369-L412" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="369" data-end="412" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L369-L412</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M3" data-item-id="mech:M3" data-owner-kind="mechanism">
+  <h3 class="idx-title">受限围栏前置拦截越权调用</h3>
+  <div class="idx-pills"><span class="idx-pill pill-red">M3</span></div>
+  <p class="idx-desc">守卫：caller 带有受限 linkOrigin 围栏；效果：pull_request_create 在进入推送钩子前即被 assertNotLinked 拒收</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/toolkits/pullRequests/handlers.ts#L1181-L1184" data-source-id="t3code" data-path="apps/server/src/mcp/toolkits/pullRequests/handlers.ts" data-start="1181" data-end="1184" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/toolkits/pullRequests/handlers.ts L1181-L1184</span></a><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L222-L231" data-source-id="t3code" data-path="apps/server/src/mcp/McpToolAccess.ts" data-start="222" data-end="231" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/McpToolAccess.ts L222-L231</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M4" data-item-id="mech:M4" data-owner-kind="mechanism">
+  <h3 class="idx-title">掉线退避重试 vs 撤链仅 A 记败不发 Stop</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple">M4</span></div>
+  <p class="idx-desc">守卫：区分暂时不可达与链接撤销/遗忘的最终拒绝；效果：掉线时 A 退避重试；撤链时未结算任务在 A 记 failed，此分支不向 B 发 Stop</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L763-L812" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="763" data-end="812" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L763-L812</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M5" data-item-id="mech:M5" data-owner-kind="mechanism">
+  <h3 class="idx-title">父线程停止后重连尝试传 Stop</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber">M5</span><span class="idx-pill pill-amber">peer-stop:request</span></div>
+  <p class="idx-desc">守卫：父线程停止或用户取消，A 保持本地终态；效果：网络恢复后沿有效链接向 B 投递 stopTaskThere</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L851-L878" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="851" data-end="878" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L851-L878</span></a></div>
+</article>
+<article class="idx-item" id="idx-mech_M6" data-item-id="mech:M6" data-owner-kind="mechanism">
+  <h3 class="idx-title">B 响应停止请求，A 跟踪器本地写入收口</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green">M6</span><span class="idx-pill pill-green">peer-stop:acknowledge</span></div>
+  <p class="idx-desc">守卫：成功联系上 B 且对等链接仍具操作权限；效果：B 响应 stopTaskThere 后，A 端 follower 保留 A 已有结果并在本地写入收口状态</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L552-L577" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="552" data-end="577" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L552-L577</span></a><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L851-L878" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="851" data-end="878" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L851-L878</span></a></div>
+</article>
+      </div>
+      <h2 class="idx-section-title">二、完整分步剧本读本（示意场景：环境 A 委派子任务给环境 B（受限链接） · 共 7 步）</h2>
+      <ol class="reader-steps">
+        <li class="reader-step" data-reader-step-id="s1-ready">
+  <div class="reader-step-head"><span class="step-tag" data-tone="slate">第 1 / 7 步</span><strong>前置基线：父线程运行中，受限对等链接就绪</strong></div>
+  <p class="reader-caption">环境 A 父线程处于活跃运行态，与环境 B 之间已建立非完全权限的对等链接。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M0">M0 · 跨机委派前置基线</a></p>
+  <p class="reader-empty">本拍无跨部件消息投递（前置基线或内部状态演进）。</p>
+</li>
+<li class="reader-step" data-reader-step-id="s2-worktree-refuse">
+  <div class="reader-step-head"><span class="step-tag" data-tone="red">第 2 / 7 步</span><strong>① 独立早返：带 isolation=&quot;worktree&quot; 当场拒绝</strong></div>
+  <p class="reader-caption">远端项目可能不存在发起端当前提交，无法基于本地提交拉分支建工作树；A 端本地直接早返拒绝，不触达 B。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M1">M1 · worktree 隔离独立早返拒绝</a></p>
+  <p class="reader-empty">本拍无跨部件消息投递（前置基线或内部状态演进）。</p>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">aTaskState = rejected</code>；<code class="reader-field-delta">aFollowAction = 改用 launch</code></p>
+</li>
+<li class="reader-step" data-reader-step-id="s3-delegate-start">
+  <div class="reader-step-head"><span class="step-tag" data-tone="green">第 3 / 7 步</span><strong>② 在 B 目标项目 checkout 启动并打上不可变围栏</strong></div>
+  <p class="reader-caption">省略 worktree 隔离后，委派穿过 /mcp 门禁在 B 的既有 checkout 启动子线程，打上不可变 linkOrigin 并开启 follow。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M2">M2 · 目标项目 checkout 启动并打围栏</a></p>
+  <ul class="reader-hops"><li><strong>父线程与任务表 → 对等链接门禁</strong>：<code>② 委派子任务</code>（句柄 task#r1）</li><li><strong>对等链接门禁 → 目标项目子线程</strong>：<code>打围栏启线程</code>（句柄 b-thr#9）（接续 h1）</li></ul>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">aTaskState = running</code>；<code class="reader-field-delta">aFollowAction = 持续 follow</code>；<code class="reader-field-delta">bRunState = running</code>；<code class="reader-field-delta">bOrigin = peerA(受限)</code>；<code class="reader-field-delta">bWorkspace = 既有 checkout</code></p>
+</li>
+<li class="reader-step" data-reader-step-id="s4-fence-block">
+  <div class="reader-step-head"><span class="step-tag" data-tone="red">第 4 / 7 步</span><strong>越权边界：受限子线程调用 PR 创建在入口先被围栏拒绝</strong></div>
+  <p class="reader-caption">派生子线程尝试调用 pull_request_create，在进入推送钩子审批前即被 McpToolAccess 围栏守卫直接拦截。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M3">M3 · 受限围栏前置拦截越权调用</a></p>
+  <ul class="reader-hops"><li><strong>目标项目子线程 → 对等链接门禁</strong>：<code>调 PR 创建</code>（句柄 b-thr#9）</li><li><strong>对等链接门禁 → 目标项目子线程</strong>：<code>围栏先拒</code>（接续 h3）</li></ul>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">fenceRule = 围栏拦越权</code></p>
+</li>
+<li class="reader-step" data-reader-step-id="s5-disconnect-compare">
+  <div class="reader-step-head"><span class="step-tag" data-tone="purple">第 5 / 7 步</span><strong>分支对照：短暂掉线退避重试 vs 链接撤销仅 A 记败不发 Stop</strong></div>
+  <p class="reader-caption">短暂网络不可达时 A 退避重试；若链接被撤销或遗忘，未结算任务在 A 记 failed，此分支不会向 B 发 Stop（B 可能继续运行）。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M4">M4 · 掉线退避重试 vs 撤链仅 A 记败不发 Stop</a></p>
+  <ul class="reader-hops"><li><strong>父线程与任务表 → 对等链接门禁</strong>：<code>follow 探测</code></li><li><strong>对等链接门禁 → 父线程与任务表</strong>：<code>撤链不发Stop</code>（接续 h5）</li></ul>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">linkState = revoked</code>；<code class="reader-field-delta">aFollowAction = 记failed不发Stop</code>；<code class="reader-field-delta">offlineRule = A 退避重试</code>；<code class="reader-field-delta">revokeRule = A记败不发Stop</code></p>
+</li>
+<li class="reader-step" data-reader-step-id="s6-parent-stop">
+  <div class="reader-step-head"><span class="step-tag" data-tone="amber">第 6 / 7 步</span><strong>③ 主剧本收尾：父线程停止，重连后沿有效链接向 B 传 Stop</strong></div>
+  <p class="reader-caption">回到链接仍有效的主剧本：父线程被停止，A 保持 cancelled/interrupted 本地终态，并在网络重连后向 B 投递 stopTaskThere。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M5">M5 · 父线程停止后重连尝试传 Stop</a></p>
+  <ul class="reader-hops"><li><strong>父线程与任务表 → 对等链接门禁</strong>：<code>③ 父停传Stop</code>（句柄 task#r1）</li><li><strong>对等链接门禁 → 目标项目子线程</strong>：<code>发 stopTask</code>（句柄 b-thr#9）（接续 h7）</li></ul>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">linkState = valid</code>；<code class="reader-field-delta">aTaskState = interrupted</code>；<code class="reader-field-delta">aFollowAction = 重连补发 Stop</code>；<code class="reader-field-delta">bStopOutcome = 收到 Stop</code></p>
+</li>
+<li class="reader-step" data-reader-step-id="s7-b-stopped">
+  <div class="reader-step-head"><span class="step-tag" data-tone="green">第 7 / 7 步</span><strong>B 响应停止请求，A 跟踪器保留结果并写入本地收口</strong></div>
+  <p class="reader-caption">只有能联系上 B 且链接仍保有权限时，B 才响应停止请求；A 端 follower 保留 A 已有结果，并在本地写入 stopped 收口状态。</p>
+  <p class="reader-mechs"><strong>绑定机制：</strong><a class="reader-mech-link" href="#idx-mech_M6">M6 · B 响应停止请求，A 跟踪器本地写入收口</a></p>
+  <ul class="reader-hops"><li><strong>目标项目子线程 → 对等链接门禁</strong>：<code>B 已停下</code>（句柄 b-thr#9）</li><li><strong>对等链接门禁 → 父线程与任务表</strong>：<code>A 写本地收口</code>（句柄 task#r1）（接续 h9）</li></ul>
+  <p class="reader-deltas"><strong>状态变更：</strong><code class="reader-field-delta">bRunState = stopped</code>；<code class="reader-field-delta">aFollowAction = 远端已停收口</code>；<code class="reader-field-delta">bStopOutcome = 响应停，A本地收口</code></p>
+</li>
+      </ol>
+    </details>
+  </div>
+
+  <script id="scenario-meta" type="application/json">{"contractVersion":1,"diagramId":"f12-peer-delegation-scenario","diagramKind":"interactive-scenario","citationMode":"v3-strict","entryStepId":"s1-ready","entryStepIndex":0,"viewBox":{"w":1205,"h":499},"minReadableWidth":855,"expectedOwnerIds":["node:node-a","node:node-link","node:node-b","mech:M0","mech:M1","mech:M2","mech:M3","mech:M4","mech:M5","mech:M6"],"expectedOwnerTitles":{"node:node-a":"父线程与任务表","node:node-link":"对等链接门禁","node:node-b":"目标项目子线程","mech:M0":"跨机委派前置基线","mech:M1":"worktree 隔离独立早返拒绝","mech:M2":"目标项目 checkout 启动并打围栏","mech:M3":"受限围栏前置拦截越权调用","mech:M4":"掉线退避重试 vs 撤链仅 A 记败不发 Stop","mech:M5":"父线程停止后重连尝试传 Stop","mech:M6":"B 响应停止请求，A 跟踪器本地写入收口"},"nodeTitles":{"node-a":"父线程与任务表","node-link":"对等链接门禁","node-b":"目标项目子线程"},"expectedLinksByOwner":{"node:node-a":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L269-L315","label":"t3code apps/server/src/peer/RemoteDelegation.ts L269-L315"}],"node:node-link":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L222-L232","label":"t3code apps/server/src/mcp/McpToolAccess.ts L222-L232"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/linkOrigin.ts#L19-L62","label":"t3code apps/server/src/mcp/linkOrigin.ts L19-L62"}],"node:node-b":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L369-L412","label":"t3code apps/server/src/peer/RemoteDelegation.ts L369-L412"}],"mech:M0":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L269-L294","label":"t3code apps/server/src/peer/RemoteDelegation.ts L269-L294"}],"mech:M1":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L295-L303","label":"t3code apps/server/src/peer/RemoteDelegation.ts L295-L303"}],"mech:M2":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L369-L412","label":"t3code apps/server/src/peer/RemoteDelegation.ts L369-L412"}],"mech:M3":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/toolkits/pullRequests/handlers.ts#L1181-L1184","label":"t3code apps/server/src/mcp/toolkits/pullRequests/handlers.ts L1181-L1184"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L222-L231","label":"t3code apps/server/src/mcp/McpToolAccess.ts L222-L231"}],"mech:M4":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L763-L812","label":"t3code apps/server/src/peer/RemoteDelegation.ts L763-L812"}],"mech:M5":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L851-L878","label":"t3code apps/server/src/peer/RemoteDelegation.ts L851-L878"}],"mech:M6":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L552-L577","label":"t3code apps/server/src/peer/RemoteDelegation.ts L552-L577"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L851-L878","label":"t3code apps/server/src/peer/RemoteDelegation.ts L851-L878"}]},"logicZones":[{"id":"z-a","rect":{"x":16,"y":28,"w":263,"h":453},"pillRect":{"x":32,"y":16,"w":78,"h":24},"memberNodeIds":["node-a"],"cutouts":[{"side":"right","start":252,"end":306}]},{"id":"z-b","rect":{"x":517,"y":108,"w":672,"h":292},"pillRect":{"x":533,"y":96,"w":229,"h":24},"memberNodeIds":["node-link","node-b"],"cutouts":[{"side":"left","start":251,"end":305}]}],"initialFields":{"aTaskState":{"text":"idle","tone":"slate"},"aFollowAction":{"text":"父线程运行中","tone":"blue"},"linkState":{"text":"fenced","tone":"purple"},"fenceRule":{"text":"受限 · 取交集","tone":"purple"},"offlineRule":{"text":"未断链","tone":"slate"},"revokeRule":{"text":"链接有效","tone":"slate"},"bRunState":{"text":"idle","tone":"slate"},"bOrigin":{"text":"—","tone":"slate"},"bWorkspace":{"text":"待分配","tone":"slate"},"bStopOutcome":{"text":"—","tone":"slate"}},"initialTracks":{},"expectedFieldNodes":[{"nodeId":"node-a","kind":"badge","key":"aTaskState"},{"nodeId":"node-a","kind":"field","key":"aTaskState"},{"nodeId":"node-a","kind":"field","key":"aFollowAction"},{"nodeId":"node-link","kind":"badge","key":"linkState"},{"nodeId":"node-link","kind":"field","key":"linkState"},{"nodeId":"node-link","kind":"field","key":"fenceRule"},{"nodeId":"node-link","kind":"field","key":"offlineRule"},{"nodeId":"node-link","kind":"field","key":"revokeRule"},{"nodeId":"node-b","kind":"badge","key":"bRunState"},{"nodeId":"node-b","kind":"field","key":"bRunState"},{"nodeId":"node-b","kind":"field","key":"bOrigin"},{"nodeId":"node-b","kind":"field","key":"bWorkspace"},{"nodeId":"node-b","kind":"field","key":"bStopOutcome"}],"steps":[{"id":"s1-ready","index":0,"title":"前置基线：父线程运行中，受限对等链接就绪","caption":"环境 A 父线程处于活跃运行态，与环境 B 之间已建立非完全权限的对等链接。","mechanismIds":["M0"],"highlightSlots":[],"hops":[],"fieldDeltas":[],"trackUpdates":[]},{"id":"s2-worktree-refuse","index":1,"title":"① 独立早返：带 isolation=\"worktree\" 当场拒绝","caption":"远端项目可能不存在发起端当前提交，无法基于本地提交拉分支建工作树；A 端本地直接早返拒绝，不触达 B。","mechanismIds":["M1"],"highlightSlots":["slot-wt"],"hops":[],"fieldDeltas":[{"key":"aTaskState","text":"rejected","tone":"red"},{"key":"aFollowAction","text":"改用 launch","tone":"red"}],"trackUpdates":[]},{"id":"s3-delegate-start","index":2,"title":"② 在 B 目标项目 checkout 启动并打上不可变围栏","caption":"省略 worktree 隔离后，委派穿过 /mcp 门禁在 B 的既有 checkout 启动子线程，打上不可变 linkOrigin 并开启 follow。","mechanismIds":["M2"],"highlightSlots":["slot-run"],"hops":[{"id":"h1","edgeId":"e-a-to-link-run","mechanismId":"M2","ownerId":"mech:M2","capsule":"② 委派子任务","handle":"task#r1","payload":"","hopDepth":0},{"id":"h2","edgeId":"e-link-to-b","mechanismId":"M2","ownerId":"mech:M2","capsule":"打围栏启线程","handle":"b-thr#9","payload":"","hopDepth":1}],"fieldDeltas":[{"key":"aTaskState","text":"running","tone":"green"},{"key":"aFollowAction","text":"持续 follow","tone":"green"},{"key":"bRunState","text":"running","tone":"green"},{"key":"bOrigin","text":"peerA(受限)","tone":"purple"},{"key":"bWorkspace","text":"既有 checkout","tone":"green"}],"trackUpdates":[]},{"id":"s4-fence-block","index":3,"title":"越权边界：受限子线程调用 PR 创建在入口先被围栏拒绝","caption":"派生子线程尝试调用 pull_request_create，在进入推送钩子审批前即被 McpToolAccess 围栏守卫直接拦截。","mechanismIds":["M3"],"highlightSlots":[],"hops":[{"id":"h3","edgeId":"e-b-to-link","mechanismId":"M3","ownerId":"mech:M3","capsule":"调 PR 创建","handle":"b-thr#9","payload":"","hopDepth":0},{"id":"h4","edgeId":"e-link-to-b","mechanismId":"M3","ownerId":"mech:M3","capsule":"围栏先拒","handle":"","payload":"","hopDepth":1}],"fieldDeltas":[{"key":"fenceRule","text":"围栏拦越权","tone":"red"}],"trackUpdates":[]},{"id":"s5-disconnect-compare","index":4,"title":"分支对照：短暂掉线退避重试 vs 链接撤销仅 A 记败不发 Stop","caption":"短暂网络不可达时 A 退避重试；若链接被撤销或遗忘，未结算任务在 A 记 failed，此分支不会向 B 发 Stop（B 可能继续运行）。","mechanismIds":["M4"],"highlightSlots":[],"hops":[{"id":"h5","edgeId":"e-a-to-link-run","mechanismId":"M4","ownerId":"mech:M4","capsule":"follow 探测","handle":"","payload":"","hopDepth":0},{"id":"h6","edgeId":"e-link-to-a","mechanismId":"M4","ownerId":"mech:M4","capsule":"撤链不发Stop","handle":"","payload":"","hopDepth":1}],"fieldDeltas":[{"key":"linkState","text":"revoked","tone":"red"},{"key":"aFollowAction","text":"记failed不发Stop","tone":"red"},{"key":"offlineRule","text":"A 退避重试","tone":"amber"},{"key":"revokeRule","text":"A记败不发Stop","tone":"red"}],"trackUpdates":[]},{"id":"s6-parent-stop","index":5,"title":"③ 主剧本收尾：父线程停止，重连后沿有效链接向 B 传 Stop","caption":"回到链接仍有效的主剧本：父线程被停止，A 保持 cancelled/interrupted 本地终态，并在网络重连后向 B 投递 stopTaskThere。","mechanismIds":["M5"],"highlightSlots":["slot-stop"],"hops":[{"id":"h7","edgeId":"e-a-to-link-stop","mechanismId":"M5","ownerId":"mech:M5","capsule":"③ 父停传Stop","handle":"task#r1","payload":"","hopDepth":0},{"id":"h8","edgeId":"e-link-to-b","mechanismId":"M5","ownerId":"mech:M5","capsule":"发 stopTask","handle":"b-thr#9","payload":"","hopDepth":1}],"fieldDeltas":[{"key":"linkState","text":"valid","tone":"green"},{"key":"aTaskState","text":"interrupted","tone":"amber"},{"key":"aFollowAction","text":"重连补发 Stop","tone":"amber"},{"key":"bStopOutcome","text":"收到 Stop","tone":"amber"}],"trackUpdates":[]},{"id":"s7-b-stopped","index":6,"title":"B 响应停止请求，A 跟踪器保留结果并写入本地收口","caption":"只有能联系上 B 且链接仍保有权限时，B 才响应停止请求；A 端 follower 保留 A 已有结果，并在本地写入 stopped 收口状态。","mechanismIds":["M6"],"highlightSlots":[],"hops":[{"id":"h9","edgeId":"e-b-to-link","mechanismId":"M6","ownerId":"mech:M6","capsule":"B 已停下","handle":"b-thr#9","payload":"","hopDepth":0},{"id":"h10","edgeId":"e-link-to-a","mechanismId":"M6","ownerId":"mech:M6","capsule":"A 写本地收口","handle":"task#r1","payload":"","hopDepth":1}],"fieldDeltas":[{"key":"bRunState","text":"stopped","tone":"green"},{"key":"aFollowAction","text":"远端已停收口","tone":"green"},{"key":"bStopOutcome","text":"响应停，A本地收口","tone":"green"}],"trackUpdates":[]}]}</script>
+  <script id="scenario-runtime" type="application/json">{"entryStepIndex":0,"steps":[{"id":"s1-ready","index":0,"shortLabel":"1. 待命","title":"前置基线：父线程运行中，受限对等链接就绪","tone":"slate","caption":"环境 A 父线程处于活跃运行态，与环境 B 之间已建立非完全权限的对等链接。","mechanismIds":["M0"],"primaryMechTitle":"跨机委派前置基线","activeNodes":{"node-a":"blue","node-link":"purple"},"highlightSlots":[],"hops":[],"fields":{"aTaskState":{"text":"idle","tone":"slate","changed":false},"aFollowAction":{"text":"父线程运行中","tone":"blue","changed":false},"linkState":{"text":"fenced","tone":"purple","changed":false},"fenceRule":{"text":"受限 · 取交集","tone":"purple","changed":false},"offlineRule":{"text":"未断链","tone":"slate","changed":false},"revokeRule":{"text":"链接有效","tone":"slate","changed":false},"bRunState":{"text":"idle","tone":"slate","changed":false},"bOrigin":{"text":"—","tone":"slate","changed":false},"bWorkspace":{"text":"待分配","tone":"slate","changed":false},"bStopOutcome":{"text":"—","tone":"slate","changed":false}},"tracks":{}},{"id":"s2-worktree-refuse","index":1,"shortLabel":"2. worktree早返","title":"① 独立早返：带 isolation=\"worktree\" 当场拒绝","tone":"red","caption":"远端项目可能不存在发起端当前提交，无法基于本地提交拉分支建工作树；A 端本地直接早返拒绝，不触达 B。","mechanismIds":["M1"],"primaryMechTitle":"worktree 隔离独立早返拒绝","activeNodes":{"node-a":"red"},"highlightSlots":["slot-wt"],"hops":[],"fields":{"aTaskState":{"text":"rejected","tone":"red","changed":true},"aFollowAction":{"text":"改用 launch","tone":"red","changed":true},"linkState":{"text":"fenced","tone":"purple","changed":false},"fenceRule":{"text":"受限 · 取交集","tone":"purple","changed":false},"offlineRule":{"text":"未断链","tone":"slate","changed":false},"revokeRule":{"text":"链接有效","tone":"slate","changed":false},"bRunState":{"text":"idle","tone":"slate","changed":false},"bOrigin":{"text":"—","tone":"slate","changed":false},"bWorkspace":{"text":"待分配","tone":"slate","changed":false},"bStopOutcome":{"text":"—","tone":"slate","changed":false}},"tracks":{}},{"id":"s3-delegate-start","index":2,"shortLabel":"3. 启动子线程","title":"② 在 B 目标项目 checkout 启动并打上不可变围栏","tone":"green","caption":"省略 worktree 隔离后，委派穿过 /mcp 门禁在 B 的既有 checkout 启动子线程，打上不可变 linkOrigin 并开启 follow。","mechanismIds":["M2"],"primaryMechTitle":"目标项目 checkout 启动并打围栏","activeNodes":{"node-a":"green","node-link":"green","node-b":"green"},"highlightSlots":["slot-run"],"hops":[{"id":"h1","edgeId":"e-a-to-link-run","mechanismId":"M2","ownerId":"mech:M2","capsule":"② 委派子任务","capW":103,"handle":"task#r1","payload":"","tone":"green","hopDepth":0},{"id":"h2","edgeId":"e-link-to-b","mechanismId":"M2","ownerId":"mech:M2","capsule":"打围栏启线程","capW":102,"handle":"b-thr#9","payload":"","tone":"green","hopDepth":1}],"fields":{"aTaskState":{"text":"running","tone":"green","changed":true},"aFollowAction":{"text":"持续 follow","tone":"green","changed":true},"linkState":{"text":"fenced","tone":"purple","changed":false},"fenceRule":{"text":"受限 · 取交集","tone":"purple","changed":false},"offlineRule":{"text":"未断链","tone":"slate","changed":false},"revokeRule":{"text":"链接有效","tone":"slate","changed":false},"bRunState":{"text":"running","tone":"green","changed":true},"bOrigin":{"text":"peerA(受限)","tone":"purple","changed":true},"bWorkspace":{"text":"既有 checkout","tone":"green","changed":true},"bStopOutcome":{"text":"—","tone":"slate","changed":false}},"tracks":{}},{"id":"s4-fence-block","index":3,"shortLabel":"4. 围栏拦截","title":"越权边界：受限子线程调用 PR 创建在入口先被围栏拒绝","tone":"red","caption":"派生子线程尝试调用 pull_request_create，在进入推送钩子审批前即被 McpToolAccess 围栏守卫直接拦截。","mechanismIds":["M3"],"primaryMechTitle":"受限围栏前置拦截越权调用","activeNodes":{"node-b":"red","node-link":"red"},"highlightSlots":[],"hops":[{"id":"h3","edgeId":"e-b-to-link","mechanismId":"M3","ownerId":"mech:M3","capsule":"调 PR 创建","capW":91,"handle":"b-thr#9","payload":"","tone":"red","hopDepth":0},{"id":"h4","edgeId":"e-link-to-b","mechanismId":"M3","ownerId":"mech:M3","capsule":"围栏先拒","capW":88,"handle":"","payload":"","tone":"red","hopDepth":1}],"fields":{"aTaskState":{"text":"running","tone":"green","changed":false},"aFollowAction":{"text":"持续 follow","tone":"green","changed":false},"linkState":{"text":"fenced","tone":"purple","changed":false},"fenceRule":{"text":"围栏拦越权","tone":"red","changed":true},"offlineRule":{"text":"未断链","tone":"slate","changed":false},"revokeRule":{"text":"链接有效","tone":"slate","changed":false},"bRunState":{"text":"running","tone":"green","changed":false},"bOrigin":{"text":"peerA(受限)","tone":"purple","changed":false},"bWorkspace":{"text":"既有 checkout","tone":"green","changed":false},"bStopOutcome":{"text":"—","tone":"slate","changed":false}},"tracks":{}},{"id":"s5-disconnect-compare","index":4,"shortLabel":"5. 掉线vs撤链","title":"分支对照：短暂掉线退避重试 vs 链接撤销仅 A 记败不发 Stop","tone":"purple","caption":"短暂网络不可达时 A 退避重试；若链接被撤销或遗忘，未结算任务在 A 记 failed，此分支不会向 B 发 Stop（B 可能继续运行）。","mechanismIds":["M4"],"primaryMechTitle":"掉线退避重试 vs 撤链仅 A 记败不发 Stop","activeNodes":{"node-a":"purple","node-link":"red","node-b":"amber"},"highlightSlots":[],"hops":[{"id":"h5","edgeId":"e-a-to-link-run","mechanismId":"M4","ownerId":"mech:M4","capsule":"follow 探测","capW":99,"handle":"","payload":"","tone":"purple","hopDepth":0},{"id":"h6","edgeId":"e-link-to-a","mechanismId":"M4","ownerId":"mech:M4","capsule":"撤链不发Stop","capW":104,"handle":"","payload":"","tone":"red","hopDepth":1}],"fields":{"aTaskState":{"text":"running","tone":"green","changed":false},"aFollowAction":{"text":"记failed不发Stop","tone":"red","changed":true},"linkState":{"text":"revoked","tone":"red","changed":true},"fenceRule":{"text":"围栏拦越权","tone":"red","changed":false},"offlineRule":{"text":"A 退避重试","tone":"amber","changed":true},"revokeRule":{"text":"A记败不发Stop","tone":"red","changed":true},"bRunState":{"text":"running","tone":"green","changed":false},"bOrigin":{"text":"peerA(受限)","tone":"purple","changed":false},"bWorkspace":{"text":"既有 checkout","tone":"green","changed":false},"bStopOutcome":{"text":"—","tone":"slate","changed":false}},"tracks":{}},{"id":"s6-parent-stop","index":5,"shortLabel":"6. 父停传Stop","title":"③ 主剧本收尾：父线程停止，重连后沿有效链接向 B 传 Stop","tone":"amber","caption":"回到链接仍有效的主剧本：父线程被停止，A 保持 cancelled/interrupted 本地终态，并在网络重连后向 B 投递 stopTaskThere。","mechanismIds":["M5"],"primaryMechTitle":"父线程停止后重连尝试传 Stop","activeNodes":{"node-a":"amber","node-link":"amber","node-b":"amber"},"highlightSlots":["slot-stop"],"hops":[{"id":"h7","edgeId":"e-a-to-link-stop","mechanismId":"M5","ownerId":"mech:M5","capsule":"③ 父停传Stop","capW":105,"handle":"task#r1","payload":"","tone":"amber","hopDepth":0},{"id":"h8","edgeId":"e-link-to-b","mechanismId":"M5","ownerId":"mech:M5","capsule":"发 stopTask","capW":100,"handle":"b-thr#9","payload":"","tone":"amber","hopDepth":1}],"fields":{"aTaskState":{"text":"interrupted","tone":"amber","changed":true},"aFollowAction":{"text":"重连补发 Stop","tone":"amber","changed":true},"linkState":{"text":"valid","tone":"green","changed":true},"fenceRule":{"text":"围栏拦越权","tone":"red","changed":false},"offlineRule":{"text":"A 退避重试","tone":"amber","changed":false},"revokeRule":{"text":"A记败不发Stop","tone":"red","changed":false},"bRunState":{"text":"running","tone":"green","changed":false},"bOrigin":{"text":"peerA(受限)","tone":"purple","changed":false},"bWorkspace":{"text":"既有 checkout","tone":"green","changed":false},"bStopOutcome":{"text":"收到 Stop","tone":"amber","changed":true}},"tracks":{}},{"id":"s7-b-stopped","index":6,"shortLabel":"7. 确认停下","title":"B 响应停止请求，A 跟踪器保留结果并写入本地收口","tone":"green","caption":"只有能联系上 B 且链接仍保有权限时，B 才响应停止请求；A 端 follower 保留 A 已有结果，并在本地写入 stopped 收口状态。","mechanismIds":["M6"],"primaryMechTitle":"B 响应停止请求，A 跟踪器本地写入收口","activeNodes":{"node-b":"green","node-link":"green","node-a":"green"},"highlightSlots":[],"hops":[{"id":"h9","edgeId":"e-b-to-link","mechanismId":"M6","ownerId":"mech:M6","capsule":"B 已停下","capW":88,"handle":"b-thr#9","payload":"","tone":"green","hopDepth":0},{"id":"h10","edgeId":"e-link-to-a","mechanismId":"M6","ownerId":"mech:M6","capsule":"A 写本地收口","capW":103,"handle":"task#r1","payload":"","tone":"green","hopDepth":1}],"fields":{"aTaskState":{"text":"interrupted","tone":"amber","changed":false},"aFollowAction":{"text":"远端已停收口","tone":"green","changed":true},"linkState":{"text":"valid","tone":"green","changed":false},"fenceRule":{"text":"围栏拦越权","tone":"red","changed":false},"offlineRule":{"text":"A 退避重试","tone":"amber","changed":false},"revokeRule":{"text":"A记败不发Stop","tone":"red","changed":false},"bRunState":{"text":"stopped","tone":"green","changed":true},"bOrigin":{"text":"peerA(受限)","tone":"purple","changed":false},"bWorkspace":{"text":"既有 checkout","tone":"green","changed":false},"bStopOutcome":{"text":"响应停，A本地收口","tone":"green","changed":true}},"tracks":{}}]}</script>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      root.dataset.js = '1';
+      const isStandalone = window.self === window.top;
+      if (isStandalone) root.dataset.standalone = '1';
+
+      const shell = document.querySelector('.diagram-shell');
+      const diagramId = shell ? shell.dataset.diagramId : '';
+      const svg = document.querySelector('.arch-svg');
+      const stagePanel = document.getElementById('stage-panel');
+      const svgStage = document.getElementById('scenario-svg-stage');
+      const sourceDetails = document.getElementById('diagram-source-index');
+      const runtime = JSON.parse(document.getElementById('scenario-runtime').textContent);
+
+      // Collapse source index by default when JS is active unless deep-linked
+      if (sourceDetails && location.hash !== '#diagram-source-index' && !location.hash.startsWith('#idx-')) {
+        sourceDetails.open = false;
+      }
+      const openSourceHash = () => {
+        if (!sourceDetails) return;
+        if (location.hash === '#diagram-source-index' || location.hash.startsWith('#idx-')) {
+          sourceDetails.open = true;
+          reportHeightSoon();
+        }
+      };
+      window.addEventListener('hashchange', openSourceHash);
+
+      const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+      const isReducedMotion = () => Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+
+      let currentStep = runtime.entryStepIndex || 0;
+      let playing = false;
+      let playTimer = null;
+      let navGen = 0;
+
+      const btnPrev = document.getElementById('btn-prev');
+      const btnPlay = document.getElementById('toggle-motion');
+      const btnNext = document.getElementById('btn-next');
+      const jumpBtns = Array.from(document.querySelectorAll('.step-jump'));
+      const stepCounter = document.getElementById('step-counter');
+      const stepCaption = document.getElementById('step-caption');
+      const activeMechBtn = document.getElementById('active-mech-btn');
+      const liveStatus = document.getElementById('live-status');
+      const btnTheme = document.getElementById('toggle-theme');
+
+      const allTones = ['blue', 'amber', 'purple', 'green', 'red', 'slate'];
+
+      function syncSvgAnimations() {
+        if (!svg || typeof svg.pauseAnimations !== 'function') return;
+        if (playing && !isReducedMotion()) {
+          svg.unpauseAnimations();
+        } else {
+          svg.pauseAnimations();
+        }
+      }
+
+      function stopPlay(announce) {
+        if (playTimer) {
+          clearInterval(playTimer);
+          playTimer = null;
+        }
+        playing = false;
+        root.dataset.playing = '0';
+        btnPlay.setAttribute('aria-pressed', 'false');
+        btnPlay.textContent = '▶ 播放';
+        syncSvgAnimations();
+        if (announce) liveStatus.textContent = '已暂停自动播放';
+      }
+
+      function startPlay() {
+        if (isReducedMotion()) {
+          stopPlay(false);
+          liveStatus.textContent = '已启用减弱动态效果，请使用上一步或下一步手动步进';
+          return;
+        }
+        if (currentStep >= runtime.steps.length - 1) {
+          renderStep(0, true, false);
+        }
+        playing = true;
+        root.dataset.playing = '1';
+        btnPlay.setAttribute('aria-pressed', 'true');
+        btnPlay.textContent = '⏸ 暂停';
+        syncSvgAnimations();
+        playTimer = setInterval(() => {
+          if (!playing || isReducedMotion()) {
+            stopPlay(false);
+            return;
+          }
+          if (currentStep < runtime.steps.length - 1) {
+            renderStep(currentStep + 1, true, false);
+            if (currentStep >= runtime.steps.length - 1) {
+              stopPlay(false);
+            }
+          } else {
+            stopPlay(false);
+          }
+        }, 2600);
+      }
+
+      function renderStep(idx, animateCascade, announce) {
+        navGen += 1;
+        const myGen = navGen;
+        currentStep = Math.max(0, Math.min(runtime.steps.length - 1, idx));
+        const step = runtime.steps[currentStep];
+
+        // Track whether popover/focus currently lives on a message capsule before updating edges
+        const activeCapTrigger = (!popover.hidden && popTrigger && popTrigger.classList.contains('msg-capsule')) ? popTrigger : null;
+        const focusWasOnCapsuleOrPop = Boolean(
+          document.activeElement && (
+            document.activeElement.classList?.contains('msg-capsule')
+            || popover.contains(document.activeElement)
+          )
+        );
+        const prevFocusedCap = document.activeElement?.classList?.contains('msg-capsule') ? document.activeElement : null;
+
+        // Nodes
+        document.querySelectorAll('.node-group').forEach((el) => {
+          const t = step.activeNodes[el.dataset.nodeId];
+          el.classList.toggle('is-active', Boolean(t));
+          if (t) el.setAttribute('data-active-tone', t);
+          else el.removeAttribute('data-active-tone');
+          const sumBox = el.querySelector('.meta-summary');
+          if (sumBox) sumBox.setAttribute('data-tone', t || step.tone);
+        });
+
+        // Slots
+        const slotSet = new Set(step.highlightSlots);
+        const hasSlots = slotSet.size > 0;
+        document.querySelectorAll('.slot-item').forEach((el) => {
+          const hit = slotSet.has(el.dataset.slotId);
+          el.classList.toggle('is-active', hit);
+          el.classList.toggle('is-dim', hasSlots && !hit);
+        });
+
+        // Edges & Controlled Capsules
+        const hopByEdge = new Map(step.hops.map(h => [h.edgeId, h]));
+        document.querySelectorAll('.edge-group').forEach((el) => {
+          const eid = el.dataset.edgeId;
+          const hop = hopByEdge.get(eid);
+          el.classList.remove('just-entered');
+          if (!hop) {
+            el.classList.remove('is-active');
+            const capG = el.querySelector('.msg-capsule');
+            if (capG) capG.setAttribute('tabindex', '-1');
+            return;
+          }
+          allTones.forEach(t => el.classList.remove('edge-' + t));
+          el.classList.add('edge-' + hop.tone, 'is-active');
+          el.setAttribute('data-tone', hop.tone);
+          const track = el.querySelector('.edge-track');
+          if (track) track.setAttribute('marker-end', 'url(#arrow-' + hop.tone + ')');
+
+          const capG = el.querySelector('.msg-capsule');
+          if (capG) {
+            const cx = Number(el.dataset.capCx);
+            const cy = Number(el.dataset.capCy);
+            const pill = capG.querySelector('.capsule-pill');
+            const txt = capG.querySelector('.capsule-text');
+            if (pill) {
+              pill.setAttribute('x', (cx - hop.capW / 2).toFixed(1));
+              pill.setAttribute('y', (cy - 14).toFixed(1));
+              pill.setAttribute('width', hop.capW.toFixed(1));
+            }
+            if (txt) txt.textContent = hop.capsule;
+            capG.dataset.ownerId = hop.ownerId;
+            capG.dataset.hopId = hop.id;
+            capG.dataset.handle = hop.handle || '';
+            capG.dataset.payload = hop.payload || '';
+            capG.setAttribute('tabindex', '0');
+            capG.setAttribute('aria-label', '消息：' + hop.capsule);
+          }
+
+          if (animateCascade && !isReducedMotion()) {
+            const delayMs = Math.min(240, (hop.hopDepth || 0) * 140);
+            el.style.setProperty('--hop-delay', delayMs + 'ms');
+            void el.getBoundingClientRect();
+            if (navGen === myGen) el.classList.add('just-entered');
+          }
+        });
+
+        // Fields & head badges
+        document.querySelectorAll('.head-badge[data-field-key]').forEach((el) => {
+          const info = step.fields[el.dataset.fieldKey];
+          if (!info) return;
+          el.setAttribute('data-tone', info.tone);
+          const t = el.querySelector('.status-pill-text');
+          if (t) t.textContent = info.text;
+        });
+        document.querySelectorAll('.field-item[data-field-key]').forEach((el) => {
+          const info = step.fields[el.dataset.fieldKey];
+          if (!info) return;
+          el.classList.toggle('is-changed', Boolean(info.changed));
+          el.setAttribute('data-tone', info.tone);
+          const pill = el.querySelector('.status-pill');
+          if (pill) pill.setAttribute('data-tone', info.tone);
+          const val = el.querySelector('.field-val');
+          if (val) val.textContent = info.text;
+        });
+
+        // Tracks
+        document.querySelectorAll('.exec-slot[data-track-key]').forEach((el) => {
+          const tk = el.dataset.trackKey;
+          const sIdx = Number(el.dataset.slotIndex);
+          const tr = step.tracks[tk];
+          if (!tr || !tr.slots[sIdx]) return;
+          const sv = tr.slots[sIdx];
+          const isUpd = (tr.updatedIndices || []).includes(sIdx);
+          el.classList.remove('just-updated');
+          el.setAttribute('data-kind', sv.kind);
+          el.setAttribute('data-tone', sv.tone);
+          const tagEl = el.querySelector('.exec-slot-tag');
+          const txtEl = el.querySelector('.exec-slot-text');
+          const subEl = el.querySelector('.exec-slot-sub');
+          if (tagEl) tagEl.textContent = sv.tag;
+          if (txtEl) txtEl.textContent = sv.text;
+          if (subEl) subEl.textContent = sv.sub || '';
+          if (animateCascade && !isReducedMotion() && isUpd) {
+            void el.getBoundingClientRect();
+            if (navGen === myGen) el.classList.add('just-updated');
+          }
+        });
+
+        // Step narrative bar
+        stepCounter.textContent = '第 ' + (currentStep + 1) + ' / ' + runtime.steps.length + ' 步';
+        stepCounter.setAttribute('data-tone', step.tone);
+        stepCaption.textContent = '';
+        const strong = document.createElement('strong');
+        strong.textContent = step.title + '：';
+        stepCaption.append(strong, document.createTextNode(step.caption));
+
+        const primaryMid = step.mechanismIds[0];
+        activeMechBtn.dataset.popoverRef = 'mech:' + primaryMid;
+        activeMechBtn.textContent = primaryMid + ' · ' + step.primaryMechTitle + ' ↗';
+
+        // Toolbar states
+        btnPrev.setAttribute('aria-disabled', String(currentStep === 0));
+        btnNext.setAttribute('aria-disabled', String(currentStep === runtime.steps.length - 1));
+        jumpBtns.forEach((b, i) => {
+          const hit = i === currentStep;
+          b.setAttribute('aria-pressed', String(hit));
+          if (hit) b.setAttribute('aria-current', 'step');
+          else b.removeAttribute('aria-current');
+        });
+
+        // Synchronize open capsule popover & keyboard focus across step transitions
+        if (activeCapTrigger) {
+          const capEdgeId = activeCapTrigger.dataset.edgeId;
+          if (hopByEdge.has(capEdgeId)) {
+            openPopover(activeCapTrigger, popMode === 'pinned' ? 'pinned' : 'preview');
+          } else {
+            closePopover(focusWasOnCapsuleOrPop || popMode === 'pinned');
+          }
+        } else if (prevFocusedCap && !hopByEdge.has(prevFocusedCap.dataset.edgeId)) {
+          const fallbackBtn = jumpBtns[currentStep] || btnPlay;
+          if (fallbackBtn && typeof fallbackBtn.focus === 'function') fallbackBtn.focus({ preventScroll: true });
+        }
+
+        if (announce) liveStatus.textContent = '第 ' + (currentStep + 1) + ' 步：' + step.title;
+        reportHeightSoon();
+      }
+
+      // --- WCAG 1.4.13 Popover sourced strictly from #diagram-source-index ---
+      const popover = document.getElementById('node-popover');
+      const popTitle = document.getElementById('pop-title');
+      const popPills = document.getElementById('pop-pills');
+      const popExample = document.getElementById('pop-example');
+      const popBody = document.getElementById('pop-body');
+      const popSources = document.getElementById('pop-sources');
+      const popClose = document.getElementById('pop-close');
+
+      const articleMap = new Map();
+      document.querySelectorAll('#diagram-source-index article[data-item-id]').forEach((art) => {
+        if (!articleMap.has(art.dataset.itemId)) articleMap.set(art.dataset.itemId, art);
+      });
+
+      let popMode = 'closed'; // 'closed' | 'preview' | 'pinned'
+      let popTrigger = null;
+      let hoverTimer = null;
+      let closeTimer = null;
+      let suppressedEl = null;
+
+      function clearPopTimers() {
+        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      }
+
+      function positionPopover(trigger) {
+        if (!trigger || popover.hidden) return;
+        const rect = trigger.getBoundingClientRect();
+        const pw = popover.offsetWidth || 340;
+        const ph = popover.offsetHeight || 160;
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - pw - 12));
+        const below = window.innerHeight - rect.bottom - 12;
+        const top = below >= ph ? rect.bottom + 8 : Math.max(12, rect.top - ph - 8);
+        popover.style.left = left + 'px';
+        popover.style.top = top + 'px';
+      }
+
+      function openPopover(trigger, mode) {
+        const ownerId = trigger.dataset.ownerId || trigger.dataset.popoverRef;
+        const art = ownerId ? articleMap.get(ownerId) : null;
+        if (!art) return;
+
+        const prevFocusWasLink = Boolean(document.activeElement && popSources.contains(document.activeElement));
+        const prevFocusWasClose = Boolean(document.activeElement === popClose);
+
+        if (mode === 'pinned' && playing) stopPlay(false);
+        clearPopTimers();
+
+        if (popTrigger && popTrigger !== trigger) popTrigger.setAttribute('aria-expanded', 'false');
+        popTrigger = trigger;
+        popMode = mode;
+        trigger.setAttribute('aria-expanded', 'true');
+        popover.dataset.ownerId = ownerId;
+        popover.dataset.pinned = mode === 'pinned' ? '1' : '0';
+
+        popTitle.textContent = art.querySelector('.idx-title')?.textContent ?? '';
+        popPills.textContent = '';
+        const srcPills = Array.from(art.querySelectorAll('.idx-pill'));
+        if (srcPills.length > 0) {
+          srcPills.forEach((sp) => {
+            const span = document.createElement('span');
+            span.className = sp.className.replace('idx-pill', 'pop-pill');
+            span.textContent = sp.textContent;
+            popPills.append(span);
+          });
+          popPills.hidden = false;
+        } else {
+          popPills.hidden = true;
+        }
+
+        // Illustrative example box for message capsules
+        const handle = trigger.dataset.handle || '';
+        const payload = trigger.dataset.payload || '';
+        if (trigger.classList.contains('msg-capsule') && (handle || payload)) {
+          const bits = [];
+          if (handle) bits.push('句柄：' + handle);
+          if (payload) bits.push('载荷：' + payload);
+          popExample.textContent = '本拍示意 · ' + bits.join(' ｜ ');
+          popExample.hidden = false;
+        } else {
+          popExample.hidden = true;
+          popExample.textContent = '';
+        }
+
+        popBody.textContent = art.querySelector('.idx-desc')?.textContent ?? '';
+
+        popSources.textContent = '';
+        const links = Array.from(art.querySelectorAll('.idx-cites a'));
+        if (links.length > 0) {
+          links.forEach((a) => {
+            const row = document.createElement('span');
+            row.className = 'pop-source-row';
+            const link = document.createElement('a');
+            const isCite = a.classList.contains('cite');
+            link.className = 'pop-source-link ' + (isCite ? 'cite' : 'ref-link');
+            link.href = a.getAttribute('href') || '#';
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            const rawLabel = (a.textContent || '').trim();
+            if (isCite) link.title = rawLabel;
+            link.textContent = isCite ? '查看源码 ↗' : (rawLabel + ' ↗');
+            row.append(link);
+            if (isCite) {
+              const loc = document.createElement('span');
+              loc.className = 'pop-source-loc';
+              loc.textContent = ((a.dataset.sourceId || '') + ' ' + (a.dataset.path || '') + ' L' + (a.dataset.start || '') + '-L' + (a.dataset.end || '')).trim();
+              row.append(loc);
+            }
+            popSources.append(row);
+          });
+          popSources.hidden = false;
+        } else {
+          popSources.hidden = true;
+        }
+
+        popover.hidden = false;
+        positionPopover(trigger);
+
+        if (prevFocusWasLink) {
+          const nextLink = popSources.querySelector('a.pop-source-link');
+          if (nextLink && typeof nextLink.focus === 'function') {
+            nextLink.focus({ preventScroll: true });
+          } else if (typeof trigger.focus === 'function') {
+            trigger.focus({ preventScroll: true });
+          }
+        } else if (prevFocusWasClose && typeof popClose.focus === 'function') {
+          popClose.focus({ preventScroll: true });
+        }
+      }
+
+      function closePopover(restoreFocus) {
+        clearPopTimers();
+        const prev = popTrigger;
+        popMode = 'closed';
+        popTrigger = null;
+        popover.hidden = true;
+        delete popover.dataset.ownerId;
+        delete popover.dataset.pinned;
+        if (prev) prev.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && prev) {
+          const isInvisibleCapsule = prev.classList.contains('msg-capsule') && !prev.closest('.edge-group.is-active');
+          const target = isInvisibleCapsule ? (jumpBtns[currentStep] || btnPlay) : prev;
+          suppressedEl = target;
+          if (svgStage && svgStage.contains(target)) {
+            const sr = svgStage.getBoundingClientRect();
+            const tr = target.getBoundingClientRect();
+            if (tr.left < sr.left || tr.right > sr.right) {
+              svgStage.scrollLeft += (tr.left + tr.width / 2) - (sr.left + sr.width / 2);
+            }
+          }
+          if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+        }
+      }
+
+      function scheduleClose() {
+        if (popMode !== 'preview') return;
+        clearPopTimers();
+        closeTimer = setTimeout(() => {
+          if (popMode === 'preview' && !popover.matches(':hover') && !(popTrigger && popTrigger.matches(':hover'))) {
+            closePopover(false);
+          }
+        }, 140);
+      }
+
+      const triggers = Array.from(document.querySelectorAll('[data-owner-id], [data-popover-ref]'));
+      triggers.forEach((tr) => {
+        tr.addEventListener('mouseenter', () => {
+          if (popMode === 'pinned' || suppressedEl === tr) return;
+          if (document.activeElement && triggers.includes(document.activeElement) && document.activeElement !== tr) return;
+          clearPopTimers();
+          hoverTimer = setTimeout(() => openPopover(tr, 'preview'), 90);
+        });
+        tr.addEventListener('mouseleave', () => {
+          if (suppressedEl === tr && document.activeElement !== tr) suppressedEl = null;
+          scheduleClose();
+        });
+        tr.addEventListener('focusin', () => {
+          if (suppressedEl === tr || popMode === 'pinned') return;
+          openPopover(tr, 'preview');
+        });
+        tr.addEventListener('focusout', () => {
+          if (suppressedEl === tr) suppressedEl = null;
+        });
+        tr.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (popMode === 'pinned' && popTrigger === tr) {
+            closePopover(true);
+          } else {
+            openPopover(tr, 'pinned');
+          }
+        });
+        tr.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            openPopover(tr, 'pinned');
+          } else if (e.key === 'Tab' && !e.shiftKey && popTrigger === tr && !popover.hidden) {
+            const firstFocus = popover.querySelector('a.pop-source-link') || popClose;
+            if (firstFocus) {
+              e.preventDefault();
+              firstFocus.focus();
+            }
+          }
+        });
+      });
+
+      popover.addEventListener('mouseenter', clearPopTimers);
+      popover.addEventListener('mouseleave', scheduleClose);
+      popClose.addEventListener('click', () => closePopover(true));
+      document.addEventListener('click', (e) => {
+        if (popMode !== 'closed' && !popover.contains(e.target) && !e.target.closest('[data-owner-id],[data-popover-ref]')) {
+          closePopover(false);
+        }
+      });
+
+      // --- Controls wiring ---
+      btnPrev.addEventListener('click', () => {
+        if (btnPrev.getAttribute('aria-disabled') === 'true') return;
+        stopPlay(false);
+        renderStep(currentStep - 1, true, true);
+      });
+      btnNext.addEventListener('click', () => {
+        if (btnNext.getAttribute('aria-disabled') === 'true') return;
+        stopPlay(false);
+        renderStep(currentStep + 1, true, true);
+      });
+      btnPlay.addEventListener('click', () => {
+        if (playing) stopPlay(true);
+        else startPlay();
+      });
+      jumpBtns.forEach((b) => {
+        b.addEventListener('click', () => {
+          stopPlay(false);
+          renderStep(Number(b.dataset.stepIndex), true, true);
+        });
+      });
+
+      if (btnTheme) {
+        btnTheme.addEventListener('click', () => {
+          const isDark = root.dataset.theme === 'dark';
+          root.dataset.theme = isDark ? 'light' : 'dark';
+        });
+      }
+
+      // Pause on background tab & reduced-motion switch
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && playing) stopPlay(false);
+      });
+      if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === 'function') {
+        reducedMotionQuery.addEventListener('change', (ev) => {
+          if (ev.matches && playing) stopPlay(false);
+          syncSvgAnimations();
+        });
+      }
+
+      // Fallback roving tabindex ONLY when native focusgroup is unsupported
+      const bar = document.getElementById('step-toolbar');
+      if (bar && !('focusGroup' in HTMLElement.prototype)) {
+        const items = Array.from(bar.querySelectorAll('button'));
+        items.forEach((b, i) => { b.tabIndex = i === 0 ? 0 : -1; });
+        bar.addEventListener('focusin', ({ target }) => {
+          if (items.includes(target)) items.forEach(b => { b.tabIndex = b === target ? 0 : -1; });
+        });
+        bar.addEventListener('keydown', (e) => {
+          const idx = items.indexOf(document.activeElement);
+          if (idx === -1) return;
+          let next = null;
+          if (e.key === 'ArrowRight') next = (idx + 1) % items.length;
+          else if (e.key === 'ArrowLeft') next = (idx - 1 + items.length) % items.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = items.length - 1;
+          if (next !== null) {
+            e.preventDefault();
+            items[next].focus();
+          }
+        });
+      }
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && popMode !== 'closed') {
+          e.preventDefault();
+          closePopover(true);
+          return;
+        }
+        if (bar && bar.contains(document.activeElement)) return;
+        if (e.key === 'ArrowRight' && currentStep < runtime.steps.length - 1) {
+          e.preventDefault(); stopPlay(false); renderStep(currentStep + 1, true, true);
+        } else if (e.key === 'ArrowLeft' && currentStep > 0) {
+          e.preventDefault(); stopPlay(false); renderStep(currentStep - 1, true, true);
+        } else if (e.key === ' ' && document.activeElement === document.body) {
+          e.preventDefault(); if (playing) stopPlay(true); else startPlay();
+        }
+      });
+
+      // Narrow scrollability & popover reposition
+      function updateScrollableFlag() {
+        if (!stagePanel || !svgStage) return;
+        const scrollable = (svgStage.scrollWidth - svgStage.clientWidth) > 4;
+        stagePanel.dataset.scrollable = scrollable ? '1' : '0';
+      }
+      if (svgStage) {
+        svgStage.addEventListener('scroll', () => {
+          if (popMode !== 'closed' && popTrigger) {
+            const sr = svgStage.getBoundingClientRect();
+            const tr = popTrigger.getBoundingClientRect();
+            if (tr.right < sr.left || tr.left > sr.right) {
+              if (popMode === 'preview') closePopover(false);
+            } else {
+              positionPopover(popTrigger);
+            }
+          }
+        }, { passive: true });
+      }
+
+      // --- rpr-* Bidirectional iframe Protocol ---
+      let lastReportedHeight = -1;
+      let heightTimer = null;
+      function measureNaturalHeight() {
+        if (!shell) return 0;
+        const prevOverflow = root.style.overflowY;
+        root.style.overflowY = 'hidden';
+        const h = Math.ceil(shell.getBoundingClientRect().height);
+        root.style.overflowY = prevOverflow;
+        return h;
+      }
+      function reportHeight() {
+        updateScrollableFlag();
+        if (isStandalone || !window.parent) return;
+        const h = measureNaturalHeight();
+        if (h > 0 && h !== lastReportedHeight) {
+          lastReportedHeight = h;
+          try {
+            window.parent.postMessage({ type: 'rpr-diagram-resize', diagramId, height: h }, '*');
+          } catch {}
+        }
+      }
+      function reportHeightSoon() {
+        if (heightTimer) clearTimeout(heightTimer);
+        heightTimer = setTimeout(reportHeight, 24);
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (data.type === 'rpr-theme-change') {
+          if (data.theme === 'dark' || data.theme === 'light') {
+            root.dataset.theme = data.theme;
+          } else if (data.theme === 'system') {
+            const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            root.dataset.theme = sysDark ? 'dark' : 'light';
+          }
+        } else if (data.type === 'rpr-view-change') {
+          if (data.view === 'audit' || data.view === 'read') {
+            root.dataset.view = data.view;
+            if (popMode !== 'closed' && popTrigger) positionPopover(popTrigger);
+            reportHeightSoon();
+          }
+        }
+      });
+
+      if (sourceDetails) sourceDetails.addEventListener('toggle', reportHeightSoon);
+      window.addEventListener('resize', () => {
+        updateScrollableFlag();
+        if (popMode !== 'closed' && popTrigger) positionPopover(popTrigger);
+        reportHeightSoon();
+      });
+      if (typeof ResizeObserver === 'function' && shell) {
+        new ResizeObserver(reportHeightSoon).observe(shell);
+      }
+
+      // Initialize: paused on entryStepIndex
+      renderStep(currentStep, false, false);
+      syncSvgAnimations();
+      updateScrollableFlag();
+      openSourceHash();
+
+      if (!isStandalone && window.parent) {
+        try {
+          window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');
+        } catch {}
+        reportHeight();
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(reportHeightSoon).catch(() => {});
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

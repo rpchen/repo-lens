@@ -1,0 +1,1295 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>T3 Connect 双向互签引导认证与可选设备审批严格时序</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --canvas-bg: light-dark(#f7f9fc, #0b1120);
+      --canvas-dot: light-dark(#cbd5e1, #1e293b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --ink-subtle: light-dark(#64748b, #94a3b8);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-elevated: light-dark(#ffffff, #15223b);
+      --border: light-dark(#e2e8f0, #253451);
+      --tab-track: light-dark(#e9eef5, #142038);
+      --tab-active-bg: light-dark(#ffffff, #1e2f50);
+      --tab-active-ink: light-dark(#1d4ed8, #93c5fd);
+
+      --blue-accent: light-dark(#2563eb, #60a5fa);
+      --blue-border: light-dark(#93c5fd, #1e40af);
+      --blue-tint: light-dark(#eff6ff, #0f1d38);
+      --blue-tint-deep: light-dark(#dbeafe, #172b52);
+      --blue-pill-bg: light-dark(#eff6ff, #14264a);
+      --blue-pill-border: light-dark(#bfdbfe, #1d4ed8);
+      --blue-pill-ink: light-dark(#1d4ed8, #bfdbfe);
+
+      --amber-accent: light-dark(#d97706, #fbbf24);
+      --amber-border: light-dark(#fcd34d, #92400e);
+      --amber-tint: light-dark(#fffbeb, #241908);
+      --amber-tint-deep: light-dark(#fef3c7, #352409);
+      --amber-pill-bg: light-dark(#fffbeb, #2b1d07);
+      --amber-pill-border: light-dark(#fde68a, #b45309);
+      --amber-pill-ink: light-dark(#b45309, #fde68a);
+
+      --purple-accent: light-dark(#7c3aed, #a78bfa);
+      --purple-border: light-dark(#c4b5fd, #5b21b6);
+      --purple-tint: light-dark(#f5f3ff, #1c1233);
+      --purple-tint-deep: light-dark(#ede9fe, #291a4b);
+      --purple-pill-bg: light-dark(#f5f3ff, #231642);
+      --purple-pill-border: light-dark(#ddd6fe, #6d28d9);
+      --purple-pill-ink: light-dark(#6d28d9, #ddd6fe);
+
+      --green-accent: light-dark(#059669, #34d399);
+      --green-border: light-dark(#6ee7b7, #065f46);
+      --green-tint: light-dark(#ecfdf5, #08231b);
+      --green-tint-deep: light-dark(#d1fae5, #0b3327);
+      --green-pill-bg: light-dark(#ecfdf5, #092b21);
+      --green-pill-border: light-dark(#a7f3d0, #059669);
+      --green-pill-ink: light-dark(#047857, #a7f3d0);
+
+      --red-accent: light-dark(#e11d48, #fb7185);
+      --red-border: light-dark(#fda4af, #9f1239);
+      --red-tint: light-dark(#fff1f2, #2b0d17);
+      --red-tint-deep: light-dark(#ffe4e6, #3d1221);
+      --red-pill-bg: light-dark(#fff1f2, #330f1b);
+      --red-pill-border: light-dark(#fecdd3, #be123c);
+      --red-pill-ink: light-dark(#be123c, #fecdd3);
+
+      --unverified-stroke: light-dark(#64748b, #94a3b8);
+    }
+
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .diagram-shell {
+      position: relative;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 20px 22px;
+    }
+    .corner-controls {
+      display: none;
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      gap: 6px;
+      align-items: center;
+      z-index: 10;
+    }
+    html[data-js="1"] .corner-controls { display: inline-flex; }
+    .micro-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-subtle);
+      font: 500 12px/1 var(--font-sans);
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .micro-btn:hover { color: var(--ink); border-color: var(--blue-border); }
+    .micro-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+    .standalone-only { display: none; }
+    html[data-standalone="1"] .standalone-only { display: inline-flex; }
+
+    .diagram-head { text-align: center; margin-bottom: 14px; padding: 0 110px; }
+    .diagram-head h1 {
+      margin: 0 0 6px;
+      font-size: clamp(22px, 2.7vw, 31px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .subtitle { margin: 0 auto; max-width: 760px; font-size: 13.5px; line-height: 1.5; color: var(--ink-muted); }
+
+    .seq-legend {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px 16px;
+      margin: 0 0 12px;
+      font: 500 11.5px/1.3 var(--font-sans);
+      color: var(--ink-muted);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-line { width: 20px; height: 2px; display: inline-block; background: var(--blue-accent); }
+    .legend-line.dashed { background: none; border-top: 2px dashed var(--purple-accent); }
+    .legend-line.reply { background: none; border-top: 2px dashed var(--green-accent); }
+    .legend-line.unverified { background: none; border-top: 2px dotted var(--unverified-stroke); }
+
+    .tabs {
+      display: none;
+      margin: 14px auto 0;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--tab-track);
+      border: 1px solid var(--border);
+      gap: 4px;
+      width: fit-content;
+    }
+    html[data-js="1"] .tabs { display: inline-flex; }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font: 600 13px/1 var(--font-sans);
+      padding: 8px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    .tab-btn.is-selected {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-ink);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+    .tab-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    .view-panel { display: block; margin-top: 8px; container-type: inline-size; }
+    .nojs-view-title { font-size: 15px; font-weight: 700; color: var(--ink-muted); margin: 18px 0 8px; text-align: center; }
+    html[data-js="1"] .nojs-view-title { display: none; }
+    html[data-js="1"] .view-panel { display: none; }
+    html[data-js="1"] .view-panel.is-active { display: block; }
+
+
+    .stage-scroll-hint {
+      display: none;
+      margin: 0 0 8px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-muted);
+      font: 600 12px/1.35 var(--font-sans);
+      align-items: center;
+      justify-content: center;
+    }
+    html[data-js="1"] .view-panel[data-scrollable="1"] .stage-scroll-hint { display: flex; }
+    @container (max-width: 978px) {
+      html:not([data-js="1"]) #view-bootstrap .stage-scroll-hint { display: flex; }
+    }
+
+    .svg-stage { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .svg-stage:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 8px; }
+    .arch-svg { display: block; width: 100%; min-width: var(--svg-min-w, 0px); height: auto; user-select: none; }
+
+    .lifeline { stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 5 4; transition: opacity 140ms ease; }
+    .destroy-mark { stroke: var(--red-accent); stroke-width: 2.1; stroke-linecap: round; fill: none; }
+
+    .activation { stroke-width: 1.5; transition: opacity 140ms ease; }
+    .act-blue { fill: var(--blue-tint); stroke: var(--blue-accent); }
+    .act-blue.act-nested { fill: var(--blue-tint-deep); }
+    .act-amber { fill: var(--amber-tint); stroke: var(--amber-accent); }
+    .act-amber.act-nested { fill: var(--amber-tint-deep); }
+    .act-purple { fill: var(--purple-tint); stroke: var(--purple-accent); }
+    .act-purple.act-nested { fill: var(--purple-tint-deep); }
+    .act-green { fill: var(--green-tint); stroke: var(--green-accent); }
+    .act-green.act-nested { fill: var(--green-tint-deep); }
+    .act-red { fill: var(--red-tint); stroke: var(--red-accent); }
+    .act-red.act-nested { fill: var(--red-tint-deep); }
+
+    .frag-box {
+      fill: color-mix(in srgb, var(--amber-accent) 5%, transparent);
+      stroke: color-mix(in srgb, var(--amber-accent) 48%, var(--border));
+      stroke-width: 1.3;
+      stroke-dasharray: 5 4;
+    }
+    .frag-divider {
+      stroke: color-mix(in srgb, var(--amber-accent) 42%, var(--border));
+      stroke-width: 1.2;
+      stroke-dasharray: 5 4;
+    }
+    .frag-guard-pill { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+    .frag-guard-txt { font: 600 10.5px/1 var(--font-mono); fill: var(--ink-muted); }
+    .frag-tag-bg { fill: color-mix(in srgb, var(--amber-accent) 18%, var(--surface)); stroke: var(--amber-accent); stroke-width: 1.25; }
+    .frag-tag-txt { font: 700 11px/1 var(--font-mono); fill: var(--amber-pill-ink); }
+    .frag-tag-trigger { cursor: pointer; outline: none; }
+    .frag-tag-focus { fill: none; stroke: var(--blue-accent); stroke-width: 2; opacity: 0; }
+    .frag-tag-trigger:hover .frag-tag-focus,
+    .frag-tag-trigger:focus-visible .frag-tag-focus,
+    .frag-tag-trigger.is-active .frag-tag-focus { opacity: 1; }
+
+    .part-node { cursor: pointer; outline: none; transition: opacity 140ms ease; }
+    .part-bg { fill: var(--surface); stroke: var(--border); stroke-width: 1.25; }
+    .part-focus-ring { fill: none; stroke: var(--blue-accent); stroke-width: 2; opacity: 0; }
+    .part-node:hover .part-focus-ring,
+    .part-node:focus-visible .part-focus-ring,
+    .part-node.is-active .part-focus-ring { opacity: 1; }
+    .part-kind-pill { fill: var(--tab-track); stroke: var(--border); stroke-width: 0.9; }
+    .part-kind-txt { font: 700 8.5px/1 var(--font-mono); fill: var(--ink-subtle); }
+    .part-title { font: 700 13.5px/1 var(--font-sans); fill: var(--ink); }
+    .part-sub { font: 500 10.5px/1 var(--font-mono); fill: var(--ink-muted); }
+    .node-blue .part-bar { fill: var(--blue-accent); }
+    .node-amber .part-bar { fill: var(--amber-accent); }
+    .node-purple .part-bar { fill: var(--purple-accent); }
+    .node-green .part-bar { fill: var(--green-accent); }
+    .node-red .part-bar { fill: var(--red-accent); }
+
+    .mirror-bg { fill: var(--surface); stroke: var(--border); stroke-width: 1.1; opacity: 0.9; }
+    .mirror-title { font: 600 11px/1 var(--font-sans); fill: var(--ink-muted); }
+
+    .msg-group { transition: opacity 150ms ease; }
+    .msg-line { fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .msg-async .msg-line { stroke-dasharray: 6 4; animation: seqFlow 1.2s linear infinite; }
+    .msg-reply .msg-line { stroke-dasharray: 5 3; animation: seqFlow 1.2s linear infinite; }
+    .msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5; stroke-width: 1.5; animation: none; }
+    .msg-particle { stroke: var(--surface); stroke-width: 1.1; }
+
+    .tone-blue .msg-line { stroke: var(--blue-accent); }
+    .tone-blue .msg-particle { fill: var(--blue-accent); }
+    .marker-solid-blue { fill: var(--blue-accent); }
+    .marker-open-blue { stroke: var(--blue-accent); }
+
+    .tone-amber .msg-line { stroke: var(--amber-accent); }
+    .tone-amber .msg-particle { fill: var(--amber-accent); }
+    .marker-solid-amber { fill: var(--amber-accent); }
+    .marker-open-amber { stroke: var(--amber-accent); }
+
+    .tone-purple .msg-line { stroke: var(--purple-accent); }
+    .tone-purple .msg-particle { fill: var(--purple-accent); }
+    .marker-solid-purple { fill: var(--purple-accent); }
+    .marker-open-purple { stroke: var(--purple-accent); }
+
+    .tone-green .msg-line { stroke: var(--green-accent); }
+    .tone-green .msg-particle { fill: var(--green-accent); }
+    .marker-solid-green { fill: var(--green-accent); }
+    .marker-open-green { stroke: var(--green-accent); }
+
+    .tone-red .msg-line { stroke: var(--red-accent); }
+    .tone-red .msg-particle { fill: var(--red-accent); }
+    .marker-solid-red { fill: var(--red-accent); }
+    .marker-open-red { stroke: var(--red-accent); }
+
+    html[data-motion="paused"] .msg-line { animation-play-state: paused; }
+    html[data-motion="paused"] .msg-particle { opacity: 0; pointer-events: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .msg-line { animation: none !important; }
+      .msg-particle { opacity: 0; pointer-events: none; }
+    }
+    @keyframes seqFlow {
+      from { stroke-dashoffset: 20; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    .msg-label-group { transition: opacity 150ms ease; }
+    .msg-label-trigger { cursor: pointer; outline: none; }
+    .msg-hit-cushion {
+      fill: var(--surface);
+      fill-opacity: 0.96;
+      stroke: transparent;
+      stroke-width: 1.2;
+      transition: stroke 120ms ease, fill 120ms ease;
+    }
+    .msg-label-group.is-unverified .msg-hit-cushion { stroke: var(--border); stroke-dasharray: 3 2; }
+    .msg-label-trigger:hover .msg-hit-cushion { fill: var(--tab-track); stroke: var(--border); }
+    .msg-label-trigger:focus-visible .msg-hit-cushion,
+    .msg-label-trigger.is-active .msg-hit-cushion { fill: var(--tab-track); stroke: var(--blue-accent); stroke-width: 1.8; }
+
+    .badge-blue { fill: var(--blue-accent); }
+    .badge-amber { fill: var(--amber-accent); }
+    .badge-purple { fill: var(--purple-accent); }
+    .badge-green { fill: var(--green-accent); }
+    .badge-red { fill: var(--red-accent); }
+    .badge-unverified { fill: var(--unverified-stroke); }
+    .msg-seq-num { font: 700 10px/1 var(--font-mono); fill: #ffffff; }
+    .msg-label-txt { font: 600 11.5px/1 var(--font-sans); fill: var(--ink); }
+    .msg-label-group.is-unverified .msg-label-txt { fill: var(--ink-muted); }
+
+    .arch-svg.has-focus .msg-group:not(.is-connected):not(.msg-unverified),
+    .arch-svg.has-focus .msg-label-group:not(.is-connected):not(.is-unverified),
+    .arch-svg.has-focus .lifeline:not(.is-connected),
+    .arch-svg.has-focus .activation:not(.is-connected) { opacity: 0.28; }
+
+    .popover {
+      position: fixed;
+      z-index: 60;
+      width: min(356px, calc(100% - 24px));
+      max-height: min(440px, calc(100vh - 24px));
+      overflow-y: auto;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px 17px 14px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 3px 10px rgba(15, 23, 42, 0.06);
+      color: var(--ink);
+    }
+    .popover[hidden] { display: none; }
+    .pop-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+    .pop-title { margin: 0; font-size: 15.5px; font-weight: 700; line-height: 1.3; }
+    .pop-pin-tag {
+      flex-shrink: 0;
+      font: 600 10.5px/1.2 var(--font-sans);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--blue-pill-bg);
+      border: 1px solid var(--blue-pill-border);
+      color: var(--blue-pill-ink);
+    }
+    .pop-pin-tag[hidden] { display: none; }
+    .pop-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+    .pop-pills[hidden] { display: none; }
+    .pop-pill { font: 600 11.5px/1.25 var(--font-mono); padding: 3px 8px; border-radius: 6px; border: 1px solid transparent; word-break: break-word; }
+    .pop-pill.pill-blue { background: var(--blue-pill-bg); border-color: var(--blue-pill-border); color: var(--blue-pill-ink); }
+    .pop-pill.pill-amber { background: var(--amber-pill-bg); border-color: var(--amber-pill-border); color: var(--amber-pill-ink); }
+    .pop-pill.pill-purple { background: var(--purple-pill-bg); border-color: var(--purple-pill-border); color: var(--purple-pill-ink); }
+    .pop-pill.pill-green { background: var(--green-pill-bg); border-color: var(--green-pill-border); color: var(--green-pill-ink); }
+    .pop-pill.pill-red { background: var(--red-pill-bg); border-color: var(--red-pill-border); color: var(--red-pill-ink); }
+    .pop-body { margin: 0 0 10px; font-size: 13px; line-height: 1.62; color: var(--ink-muted); }
+    .pop-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+    .pop-sources[hidden] { display: none; }
+    .pop-source-row { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+    .pop-source-link { font: 600 12.5px/1.3 var(--font-sans); color: var(--blue-accent); text-decoration: none; }
+    .pop-source-link:hover { text-decoration: underline; }
+    .pop-source-link:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 3px; }
+    .pop-source-loc { display: none; font: 400 11px/1.35 var(--font-mono); color: var(--ink-subtle); overflow-wrap: anywhere; }
+    html[data-view="audit"] .pop-sources { border-top: 1px solid var(--border); padding-top: 10px; flex-direction: column; align-items: flex-start; gap: 6px; }
+    html[data-view="audit"] .pop-source-loc { display: inline; }
+
+    #diagram-source-index { margin-top: 14px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--surface) 90%, transparent); padding: 10px 14px; }
+    #diagram-source-index > summary { cursor: pointer; font: 600 12.5px/1.4 var(--font-sans); color: var(--ink-muted); list-style-position: inside; }
+    html[data-view="audit"] #diagram-source-index > summary { color: var(--amber-pill-ink); outline: 2px solid var(--amber-accent); outline-offset: 4px; border-radius: 6px; }
+    .idx-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+    .idx-item { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; }
+    .idx-title { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
+    .idx-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .idx-pill { font: 600 11px/1.2 var(--font-mono); padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border); color: var(--ink-muted); }
+    .idx-desc { margin: 0 0 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink-muted); }
+    .idx-cites { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+    .idx-cites a.cite, .idx-cites a.ref-link { color: var(--blue-accent); text-decoration: none; font-family: var(--font-mono); overflow-wrap: anywhere; }
+    .idx-cites a.ref-link { font-family: var(--font-sans); }
+    .idx-cites a.cite:hover, .idx-cites a.ref-link:hover { text-decoration: underline; }
+
+    @media (max-width: 680px) {
+      .diagram-head { padding: 0; }
+      .corner-controls { position: static; justify-content: center; margin-bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="diagram-shell" data-diagram-id="f10-connect-sequence" data-diagram-kind="interactive-sequence" data-geometry-contract="1" data-layout-mode="tabs" data-expected-views="1" data-citation-mode="v3-strict">
+    <div class="corner-controls js-only">
+      <button type="button" id="toggle-motion" class="micro-btn" aria-pressed="false">暂停动画</button>
+      <button type="button" id="toggle-theme" class="micro-btn standalone-only">切换明暗</button>
+    </div>
+    <header class="diagram-head">
+      <h1 id="hero-title">T3 Connect 双向互签引导认证与可选设备审批严格时序</h1>
+      <p id="hero-subtitle" class="subtitle">中继签发一次性请求证明、宿主验重放并签发客户端私钥绑定凭证，日常会话直连隧道不经中继</p>
+      
+    </header>
+    <div class="seq-legend">
+      <span class="legend-item"><span class="legend-line"></span>同步（实线＋粒子）</span>
+      <span class="legend-item"><span class="legend-line dashed"></span>异步（虚线＋粒子）</span>
+      <span class="legend-item"><span class="legend-line reply"></span>返回（虚线＋粒子）</span>
+      <span class="legend-item"><span class="legend-line unverified"></span>未证实（唯一静止点线·无箭头）</span>
+    </div>
+    <main class="diagram-views">
+      <section class="view-panel is-active" id="view-bootstrap" data-view-panel="bootstrap" role="tabpanel">
+  <p class="stage-scroll-hint">时序画布较宽，可左右滑动查看完整交互链路 ↔</p>
+  <div class="svg-stage">
+    <svg class="arch-svg" viewBox="0 0 1319 658" data-view-id="bootstrap" data-expected-messages="10" data-min-readable-width="980" style="--svg-min-w: 980px" role="img" aria-label="T3 Connect 双向互签引导认证与可选设备审批严格时序">
+      <defs>
+        <filter id="card-shadow-v0" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/></filter>
+        <marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/></marker>
+      <marker id="arr-v0-solid-amber" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-amber"/></marker>
+      <marker id="arr-v0-solid-purple" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-purple"/></marker>
+      <marker id="arr-v0-solid-green" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-green"/></marker>
+      <marker id="arr-v0-solid-red" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-red"/></marker>
+        <marker id="arr-v0-open-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2" fill="none" class="marker-open-blue" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+      <marker id="arr-v0-open-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2" fill="none" class="marker-open-amber" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+      <marker id="arr-v0-open-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2" fill="none" class="marker-open-purple" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+      <marker id="arr-v0-open-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2" fill="none" class="marker-open-green" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+      <marker id="arr-v0-open-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2" fill="none" class="marker-open-red" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+      </defs>
+      <g class="layer-lifelines"><g class="lifeline-group" data-participant-id="client">
+  <line class="lifeline" data-participant-id="client" x1="152" y1="72" x2="152" y2="610"/>
+</g>
+<g class="lifeline-group" data-participant-id="relay">
+  <line class="lifeline" data-participant-id="relay" x1="475" y1="72" x2="475" y2="610"/>
+</g>
+<g class="lifeline-group" data-participant-id="host">
+  <line class="lifeline" data-participant-id="host" x1="824" y1="72" x2="824" y2="610"/>
+</g>
+<g class="lifeline-group" data-participant-id="tunnel">
+  <line class="lifeline" data-participant-id="tunnel" x1="1164" y1="72" x2="1164" y2="610"/>
+</g></g>
+      <g class="layer-fragments"><g class="fragment-group" data-frag-id="frag-device-approval" data-frag-kind="alt" data-member-msgs="m8,m9">
+  <rect class="frag-box" x="808" y="376" width="372" height="166" rx="10" ry="10"/>
+  <line class="frag-divider" data-operand-idx="1" x1="808" y1="463" x2="1180" y2="463"/>
+<g class="frag-guard-group" data-frag-id="frag-device-approval" data-operand-idx="0">
+  <rect class="frag-guard-pill" x="925" y="382" width="138" height="19" rx="6" ry="6"/>
+  <text class="frag-guard-txt" x="994" y="395" text-anchor="middle">[新设备待批尚未批准]</text>
+</g>
+<g class="frag-guard-group" data-frag-id="frag-device-approval" data-operand-idx="1">
+  <rect class="frag-guard-pill" x="937" y="471" width="115" height="19" rx="6" ry="6"/>
+  <text class="frag-guard-txt" x="994.5" y="484" text-anchor="middle">[已信任或已批准]</text>
+</g>
+</g></g>
+      <g class="layer-activations"><rect class="activation act-purple" data-activation-id="act-auto-2" data-participant-id="host" data-level="0" data-start-step="1" data-end-step="3" x="818" y="158" width="12" height="104" rx="3.5" ry="3.5"/>
+<rect class="activation act-amber" data-activation-id="act-auto-4" data-participant-id="host" data-level="0" data-start-step="6" data-end-step="8" x="818" y="360" width="12" height="176" rx="3.5" ry="3.5"/>
+<rect class="activation act-blue" data-activation-id="act-auto-1" data-participant-id="relay" data-level="0" data-start-step="0" data-end-step="4" x="469" y="120" width="12" height="180" rx="3.5" ry="3.5"/>
+<rect class="activation act-blue" data-activation-id="act-auto-3" data-participant-id="tunnel" data-level="0" data-start-step="5" data-end-step="9" x="1158" y="322" width="12" height="274" rx="3.5" ry="3.5"/></g>
+      <g class="layer-participants"><g class="node part-node node-blue" data-item-id="part:client" data-participant-id="client" data-participant-kind="actor" data-geom-x="25" data-geom-y="18" data-geom-w="255" data-geom-h="54" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="远程客户端 · actor · Web / Mobile · 持有 DPoP 私钥">
+  <defs><clipPath id="clip-v0-p-client"><rect x="25" y="18" width="255" height="54" rx="10" ry="10"/></clipPath></defs>
+  <rect class="part-focus-ring" x="21.5" y="14.5" width="262" height="61" rx="13" ry="13"/>
+  <rect class="part-bg" x="25" y="18" width="255" height="54" rx="10" ry="10" filter="url(#card-shadow-v0)"/>
+  <rect class="part-bar" x="25" y="18" width="255" height="4" clip-path="url(#clip-v0-p-client)"/>
+  <rect class="part-kind-pill" x="236" y="26" width="36" height="14" rx="7"/><text class="part-kind-txt" x="254" y="36" text-anchor="middle">ACTOR</text>
+  <text class="part-title" x="152" y="48" text-anchor="middle">远程客户端</text>
+  <text class="part-sub" x="152" y="63" text-anchor="middle">actor · Web / Mobile · 持有 DPoP 私钥</text>
+</g>
+<g class="node part-node node-purple" data-item-id="part:relay" data-participant-id="relay" data-participant-kind="service" data-geom-x="304" data-geom-y="18" data-geom-w="342" data-geom-h="54" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="T3 Connect 中继 · service · EnvironmentConnector · 签请求证明 / 验回执">
+  <defs><clipPath id="clip-v0-p-relay"><rect x="304" y="18" width="342" height="54" rx="10" ry="10"/></clipPath></defs>
+  <rect class="part-focus-ring" x="300.5" y="14.5" width="349" height="61" rx="13" ry="13"/>
+  <rect class="part-bg" x="304" y="18" width="342" height="54" rx="10" ry="10" filter="url(#card-shadow-v0)"/>
+  <rect class="part-bar" x="304" y="18" width="342" height="4" clip-path="url(#clip-v0-p-relay)"/>
+  <rect class="part-kind-pill" x="602" y="26" width="36" height="14" rx="7"/><text class="part-kind-txt" x="620" y="36" text-anchor="middle">SVC</text>
+  <text class="part-title" x="475" y="48" text-anchor="middle">T3 Connect 中继</text>
+  <text class="part-sub" x="475" y="63" text-anchor="middle">service · EnvironmentConnector · 签请求证明 / 验回执</text>
+</g>
+<g class="node part-node node-green" data-item-id="part:host" data-participant-id="host" data-participant-kind="service" data-geom-x="671" data-geom-y="18" data-geom-w="307" data-geom-h="54" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="宿主环境 · service · CloudLink / EnvAuth · 唯一凭证签发方">
+  <defs><clipPath id="clip-v0-p-host"><rect x="671" y="18" width="307" height="54" rx="10" ry="10"/></clipPath></defs>
+  <rect class="part-focus-ring" x="667.5" y="14.5" width="314" height="61" rx="13" ry="13"/>
+  <rect class="part-bg" x="671" y="18" width="307" height="54" rx="10" ry="10" filter="url(#card-shadow-v0)"/>
+  <rect class="part-bar" x="671" y="18" width="307" height="4" clip-path="url(#clip-v0-p-host)"/>
+  <rect class="part-kind-pill" x="934" y="26" width="36" height="14" rx="7"/><text class="part-kind-txt" x="952" y="36" text-anchor="middle">SVC</text>
+  <text class="part-title" x="824" y="48" text-anchor="middle">宿主环境</text>
+  <text class="part-sub" x="824" y="63" text-anchor="middle">service · CloudLink / EnvAuth · 唯一凭证签发方</text>
+</g>
+<g class="node part-node node-amber" data-item-id="part:tunnel" data-participant-id="tunnel" data-participant-kind="external" data-geom-x="1038" data-geom-y="18" data-geom-w="253" data-geom-h="54" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="托管回环隧道 · external · cloudflared · 直连数据通道">
+  <defs><clipPath id="clip-v0-p-tunnel"><rect x="1038" y="18" width="253" height="54" rx="10" ry="10"/></clipPath></defs>
+  <rect class="part-focus-ring" x="1034.5" y="14.5" width="260" height="61" rx="13" ry="13"/>
+  <rect class="part-bg" x="1038" y="18" width="253" height="54" rx="10" ry="10" filter="url(#card-shadow-v0)"/>
+  <rect class="part-bar" x="1038" y="18" width="253" height="4" clip-path="url(#clip-v0-p-tunnel)"/>
+  <rect class="part-kind-pill" x="1247" y="26" width="36" height="14" rx="7"/><text class="part-kind-txt" x="1265" y="36" text-anchor="middle">EXT</text>
+  <text class="part-title" x="1164" y="48" text-anchor="middle">托管回环隧道</text>
+  <text class="part-sub" x="1164" y="63" text-anchor="middle">external · cloudflared · 直连数据通道</text>
+</g></g>
+      <g class="layer-mirrors"><g class="part-mirror" data-participant-id="client">
+  <rect class="mirror-bg" x="99" y="610" width="106" height="26" rx="7" ry="7"/>
+  <text class="mirror-title" x="152" y="627" text-anchor="middle">远程客户端</text>
+</g>
+<g class="part-mirror" data-participant-id="relay">
+  <rect class="mirror-bg" x="417" y="610" width="116" height="26" rx="7" ry="7"/>
+  <text class="mirror-title" x="475" y="627" text-anchor="middle">T3 Connect 中继</text>
+</g>
+<g class="part-mirror" data-participant-id="host">
+  <rect class="mirror-bg" x="771" y="610" width="106" height="26" rx="7" ry="7"/>
+  <text class="mirror-title" x="824" y="627" text-anchor="middle">宿主环境</text>
+</g>
+<g class="part-mirror" data-participant-id="tunnel">
+  <rect class="mirror-bg" x="1111" y="610" width="106" height="26" rx="7" ry="7"/>
+  <text class="mirror-title" x="1164" y="627" text-anchor="middle">托管回环隧道</text>
+</g></g>
+      <g class="layer-frag-tags"><g class="frag-tag-trigger" data-item-id="frag:frag-device-approval" data-frag-id="frag-device-approval" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="alt 组合片段（frag-device-approval）">
+  <rect class="frag-tag-focus" x="805" y="373" width="52" height="28" rx="6"/>
+  <path class="frag-tag-bg" d="M 808 376 H 854 V 390 L 846 398 H 808 Z"/>
+  <text class="frag-tag-txt" x="829" y="391" text-anchor="middle">alt</text>
+</g></g>
+      <g class="layer-messages"><g class="msg-group msg-sync tone-blue" data-path-id="sp-v0-m0" data-msg-id="m1" data-msg-kind="sync" data-from="client" data-to="relay" data-certainty="verified">
+  <path id="sp-v0-m0" class="msg-line" data-path-id="sp-v0-m0" d="M 152 128 L 469 128" marker-end="url(#arr-v0-solid-blue)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-0.15s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m0"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-sync tone-purple" data-path-id="sp-v0-m1" data-msg-id="m2" data-msg-kind="sync" data-from="relay" data-to="host" data-certainty="verified">
+  <path id="sp-v0-m1" class="msg-line" data-path-id="sp-v0-m1" d="M 481 166 L 818 166" marker-end="url(#arr-v0-solid-purple)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-0.53s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m1"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-self tone-green" data-path-id="sp-v0-m2" data-msg-id="m3" data-msg-kind="self" data-from="host" data-to="host" data-certainty="verified">
+  <path id="sp-v0-m2" class="msg-line" data-path-id="sp-v0-m2" d="M 830 182 L 864 182 L 864 216 L 830 216" marker-end="url(#arr-v0-solid-green)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="1.85s" begin="-0.91s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m2"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-reply tone-green" data-path-id="sp-v0-m3" data-msg-id="m4" data-msg-kind="reply" data-from="host" data-to="relay" data-certainty="verified">
+  <path id="sp-v0-m3" class="msg-line" data-path-id="sp-v0-m3" d="M 818 254 L 481 254" marker-end="url(#arr-v0-open-green)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-1.29s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m3"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-reply tone-purple" data-path-id="sp-v0-m4" data-msg-id="m5" data-msg-kind="reply" data-from="relay" data-to="client" data-certainty="verified">
+  <path id="sp-v0-m4" class="msg-line" data-path-id="sp-v0-m4" d="M 469 292 L 152 292" marker-end="url(#arr-v0-open-purple)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-1.67s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m4"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-sync tone-blue" data-path-id="sp-v0-m5" data-msg-id="m6" data-msg-kind="sync" data-from="client" data-to="tunnel" data-certainty="verified">
+  <path id="sp-v0-m5" class="msg-line" data-path-id="sp-v0-m5" d="M 152 330 L 1158 330" marker-end="url(#arr-v0-solid-blue)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-2.05s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m5"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-sync tone-amber" data-path-id="sp-v0-m6" data-msg-id="m7" data-msg-kind="sync" data-from="tunnel" data-to="host" data-certainty="verified">
+  <path id="sp-v0-m6" class="msg-line" data-path-id="sp-v0-m6" d="M 1158 368 L 830 368" marker-end="url(#arr-v0-solid-amber)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-0.15s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m6"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-self tone-amber" data-path-id="sp-v0-m7" data-msg-id="m8" data-msg-kind="self" data-from="host" data-to="host" data-certainty="verified">
+  <path id="sp-v0-m7" class="msg-line" data-path-id="sp-v0-m7" d="M 830 417 L 864 417 L 864 451 L 830 451" marker-end="url(#arr-v0-solid-amber)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="1.85s" begin="-0.53s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m7"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-reply tone-green" data-path-id="sp-v0-m8" data-msg-id="m9" data-msg-kind="reply" data-from="host" data-to="tunnel" data-certainty="verified">
+  <path id="sp-v0-m8" class="msg-line" data-path-id="sp-v0-m8" d="M 830 528 L 1158 528" marker-end="url(#arr-v0-open-green)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-0.91s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m8"/></animateMotion></circle>
+</g>
+<g class="msg-group msg-reply tone-green" data-path-id="sp-v0-m9" data-msg-id="m10" data-msg-kind="reply" data-from="tunnel" data-to="client" data-certainty="verified">
+  <path id="sp-v0-m9" class="msg-line" data-path-id="sp-v0-m9" d="M 1158 588 L 152 588" marker-end="url(#arr-v0-open-green)"/>
+  <circle class="msg-particle" r="2.8"><animateMotion dur="2.30s" begin="-1.29s" repeatCount="indefinite" calcMode="linear"><mpath href="#sp-v0-m9"/></animateMotion></circle>
+</g></g>
+      <g class="layer-msg-labels"><g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m1" data-path-id="sp-v0-m0" data-msg-id="m1" data-msg-kind="sync" data-from="client" data-to="relay" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="1 · 申请连接环境（附 DPoP 公钥）">
+  <rect class="msg-hit-cushion" x="208" y="98" width="212" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-blue" cx="222" cy="109" r="8"/>
+  <text class="msg-seq-num" x="222" y="112.5" text-anchor="middle">1</text>
+  <text class="msg-label-txt" x="236" y="113">申请连接环境（附 DPoP 公钥）</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m2" data-path-id="sp-v0-m1" data-msg-id="m2" data-msg-kind="sync" data-from="relay" data-to="host" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="2 · 签发一次性请求证明（Ed25519）">
+  <rect class="msg-hit-cushion" x="540" y="136" width="219" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-purple" cx="554" cy="147" r="8"/>
+  <text class="msg-seq-num" x="554" y="150.5" text-anchor="middle">2</text>
+  <text class="msg-label-txt" x="568" y="151">签发一次性请求证明（Ed25519）</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m3" data-path-id="sp-v0-m2" data-msg-id="m3" data-msg-kind="self" data-from="host" data-to="host" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="3 · 验重放并签引导凭证（新设备标待批）">
+  <rect class="msg-hit-cushion" x="872" y="188" width="246" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-green" cx="886" cy="199" r="8"/>
+  <text class="msg-seq-num" x="886" y="202.5" text-anchor="middle">3</text>
+  <text class="msg-label-txt" x="900" y="203">验重放并签引导凭证（新设备标待批）</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m4" data-path-id="sp-v0-m3" data-msg-id="m4" data-msg-kind="reply" data-from="host" data-to="relay" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="4 · 返回宿主签发的引导凭证与签名回执">
+  <rect class="msg-hit-cushion" x="533" y="224" width="234" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-green" cx="547" cy="235" r="8"/>
+  <text class="msg-seq-num" x="547" y="238.5" text-anchor="middle">4</text>
+  <text class="msg-label-txt" x="561" y="239">返回宿主签发的引导凭证与签名回执</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m5" data-path-id="sp-v0-m4" data-msg-id="m5" data-msg-kind="reply" data-from="relay" data-to="client" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="5 · 验回执后转交引导凭证与隧道入口">
+  <rect class="msg-hit-cushion" x="203" y="262" width="222" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-purple" cx="217" cy="273" r="8"/>
+  <text class="msg-seq-num" x="217" y="276.5" text-anchor="middle">5</text>
+  <text class="msg-label-txt" x="231" y="277">验回执后转交引导凭证与隧道入口</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m6" data-path-id="sp-v0-m5" data-msg-id="m6" data-msg-kind="sync" data-from="client" data-to="tunnel" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="6 · 持引导凭证＋DPoP 证明直连隧道">
+  <rect class="msg-hit-cushion" x="205" y="300" width="218" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-blue" cx="219" cy="311" r="8"/>
+  <text class="msg-seq-num" x="219" y="314.5" text-anchor="middle">6</text>
+  <text class="msg-label-txt" x="233" y="315">持引导凭证＋DPoP 证明直连隧道</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m7" data-path-id="sp-v0-m6" data-msg-id="m7" data-msg-kind="sync" data-from="tunnel" data-to="host" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="7 · 回环转发至宿主请求兑换常规会话">
+  <rect class="msg-hit-cushion" x="883" y="338" width="222" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-amber" cx="897" cy="349" r="8"/>
+  <text class="msg-seq-num" x="897" y="352.5" text-anchor="middle">7</text>
+  <text class="msg-label-txt" x="911" y="353">回环转发至宿主请求兑换常规会话</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m8" data-path-id="sp-v0-m7" data-msg-id="m8" data-msg-kind="self" data-from="host" data-to="host" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="8 · 待批新设备在兑换阶段拦截">
+  <rect class="msg-hit-cushion" x="872" y="423" width="185" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-amber" cx="886" cy="434" r="8"/>
+  <text class="msg-seq-num" x="886" y="437.5" text-anchor="middle">8</text>
+  <text class="msg-label-txt" x="900" y="438">待批新设备在兑换阶段拦截</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m9" data-path-id="sp-v0-m8" data-msg-id="m9" data-msg-kind="reply" data-from="host" data-to="tunnel" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="9 · 核验通过签发常规会话并回传隧道">
+  <rect class="msg-hit-cushion" x="883" y="498" width="222" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-green" cx="897" cy="509" r="8"/>
+  <text class="msg-seq-num" x="897" y="512.5" text-anchor="middle">9</text>
+  <text class="msg-label-txt" x="911" y="513">核验通过签发常规会话并回传隧道</text>
+</g>
+<g class="msg-label-group msg-label-trigger" data-item-id="msg:id:m10" data-path-id="sp-v0-m9" data-msg-id="m10" data-msg-kind="reply" data-from="tunnel" data-to="client" data-certainty="verified" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="10 · 建立直连 HTTP/WS 会话（日常不经中继）">
+  <rect class="msg-hit-cushion" x="178" y="558" width="272" height="22" rx="8" ry="8"/>
+  <circle class="msg-seq-badge badge-green" cx="194" cy="569" r="10"/>
+  <text class="msg-seq-num" x="194" y="572.5" text-anchor="middle">10</text>
+  <text class="msg-label-txt" x="210" y="573">建立直连 HTTP/WS 会话（日常不经中继）</text>
+</g></g>
+    </svg>
+  </div>
+</section>
+    </main>
+    <div id="node-popover" class="popover" role="dialog" aria-modal="false" aria-labelledby="pop-title" hidden>
+      <div class="pop-head">
+        <h2 id="pop-title" class="pop-title"></h2>
+        <span id="pop-pin-tag" class="pop-pin-tag" hidden>已固定</span>
+      </div>
+      <div class="pop-pills" id="pop-pills"></div>
+      <p class="pop-body" id="pop-body"></p>
+      <div class="pop-sources" id="pop-sources" hidden></div>
+    </div>
+    <details id="diagram-source-index" open>
+      <summary>参与者、消息与片段源码索引</summary>
+      <div class="idx-grid">
+        <article class="idx-item" data-item-id="part:client" data-participant-id="client" data-participant-kind="actor">
+  <h3 class="idx-title">远程客户端</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">kind: actor</span><span class="idx-pill pill-blue" data-tone="blue">role: 持有 DPoP 私钥</span><span class="idx-pill pill-blue" data-tone="blue">Web / Mobile</span></div>
+  <p class="idx-desc">发起远程接入并生成客户端 ES256 DPoP 密钥对，最终持引导凭证直连托管隧道。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437" data-source-id="t3code" data-path="packages/client-runtime/src/authorization/service.ts" data-start="418" data-end="437" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/client-runtime/src/authorization/service.ts L418-L437</span></a></div>
+</article>
+<article class="idx-item" data-item-id="part:relay" data-participant-id="relay" data-participant-kind="service">
+  <h3 class="idx-title">T3 Connect 中继</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">kind: service</span><span class="idx-pill pill-purple" data-tone="purple">role: 签请求证明 / 验回执</span><span class="idx-pill pill-purple" data-tone="purple">EnvironmentConnector</span></div>
+  <p class="idx-desc">验证用户身份后向宿主签发一次性请求证明，核验宿主回执后转交引导凭证；不承载常规对话数据。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L697" data-source-id="t3code" data-path="infra/relay/src/environments/EnvironmentConnector.ts" data-start="625" data-end="697" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/environments/EnvironmentConnector.ts L625-L697</span></a></div>
+</article>
+<article class="idx-item" data-item-id="part:host" data-participant-id="host" data-participant-kind="service">
+  <h3 class="idx-title">宿主环境</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">kind: service</span><span class="idx-pill pill-green" data-tone="green">role: 唯一凭证签发方</span><span class="idx-pill pill-green" data-tone="green">CloudLink / EnvAuth</span></div>
+  <p class="idx-desc">核验中继请求证明与防重放标记，可选执行设备审批，由宿主本机签发绑定客户端公钥的引导凭证。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672" data-source-id="t3code" data-path="apps/server/src/cloud/CloudLink.ts" data-start="1645" data-end="1672" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/CloudLink.ts L1645-L1672</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1337" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1302" data-end="1337" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1302-L1337</span></a></div>
+</article>
+<article class="idx-item" data-item-id="part:tunnel" data-participant-id="tunnel" data-participant-kind="external">
+  <h3 class="idx-title">托管回环隧道</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">kind: external</span><span class="idx-pill pill-amber" data-tone="amber">role: 直连数据通道</span><span class="idx-pill pill-amber" data-tone="amber">cloudflared</span></div>
+  <p class="idx-desc">由宿主管理的后量子加密回环隧道，直接把客户端 HTTP/WS 流量送到宿主环回端口。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140" data-source-id="t3code" data-path="apps/server/src/cloud/ManagedEndpointRuntime.ts" data-start="33" data-end="140" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m1" data-msg-id="m1" data-certainty="verified">
+  <h3 class="idx-title">1 · 申请连接环境（附 DPoP 公钥）</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">kind: sync</span><span class="idx-pill pill-blue" data-tone="blue">client -&gt; relay</span></div>
+  <p class="idx-desc">远程客户端向中继发起接入申请，携带本机生成的 DPoP 公钥指纹信息。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649" data-source-id="t3code" data-path="infra/relay/src/environments/EnvironmentConnector.ts" data-start="625" data-end="649" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/environments/EnvironmentConnector.ts L625-L649</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="verified">
+  <h3 class="idx-title">2 · 签发一次性请求证明（Ed25519）</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">kind: sync</span><span class="idx-pill pill-purple" data-tone="purple">relay -&gt; host</span></div>
+  <p class="idx-desc">中继用自身私钥签发带时效与随机数的请求证明，发往目标宿主环境请求签发引导凭证。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649" data-source-id="t3code" data-path="infra/relay/src/environments/EnvironmentConnector.ts" data-start="625" data-end="649" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/environments/EnvironmentConnector.ts L625-L649</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m3" data-msg-id="m3" data-certainty="verified">
+  <h3 class="idx-title">3 · 验重放并签引导凭证（新设备标待批）</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">kind: self</span><span class="idx-pill pill-green" data-tone="green">host -&gt; host</span></div>
+  <p class="idx-desc">宿主核验重放后调用 EnvironmentAuth.issueConnectCredential 签发绑定客户端 DPoP 公钥的引导凭证；若开启 requireConnectDeviceApproval 且设备未受信任，仍先签发或复用带 requiresConnectApproval 待批标记的凭证。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672" data-source-id="t3code" data-path="apps/server/src/cloud/CloudLink.ts" data-start="1645" data-end="1672" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/CloudLink.ts L1645-L1672</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1329" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1302" data-end="1329" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1302-L1329</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m4" data-msg-id="m4" data-certainty="verified">
+  <h3 class="idx-title">4 · 返回宿主签发的引导凭证与签名回执</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">kind: reply</span><span class="idx-pill pill-green" data-tone="green">host -&gt; relay</span></div>
+  <p class="idx-desc">宿主将一次性引导凭证与自身签名回执返还中继。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1656-L1672" data-source-id="t3code" data-path="apps/server/src/cloud/CloudLink.ts" data-start="1656" data-end="1672" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/CloudLink.ts L1656-L1672</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m5" data-msg-id="m5" data-certainty="verified">
+  <h3 class="idx-title">5 · 验回执后转交引导凭证与隧道入口</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">kind: reply</span><span class="idx-pill pill-purple" data-tone="purple">relay -&gt; client</span></div>
+  <p class="idx-desc">中继校验宿主签名回执无误后，把引导凭证与托管隧道地址交给客户端，中继退场。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L682-L697" data-source-id="t3code" data-path="infra/relay/src/environments/EnvironmentConnector.ts" data-start="682" data-end="697" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/environments/EnvironmentConnector.ts L682-L697</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m6" data-msg-id="m6" data-certainty="verified">
+  <h3 class="idx-title">6 · 持引导凭证＋DPoP 证明直连隧道</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">kind: sync</span><span class="idx-pill pill-blue" data-tone="blue">client -&gt; tunnel</span></div>
+  <p class="idx-desc">客户端直接连向托管隧道，并随请求附带由客户端私钥签名的 DPoP 证明。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437" data-source-id="t3code" data-path="packages/client-runtime/src/authorization/service.ts" data-start="418" data-end="437" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/client-runtime/src/authorization/service.ts L418-L437</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/http.ts#L426-L439" data-source-id="t3code" data-path="apps/server/src/auth/http.ts" data-start="426" data-end="439" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/http.ts L426-L439</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m7" data-msg-id="m7" data-certainty="verified">
+  <h3 class="idx-title">7 · 回环转发至宿主请求兑换常规会话</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">kind: sync</span><span class="idx-pill pill-amber" data-tone="amber">tunnel -&gt; host</span></div>
+  <p class="idx-desc">隧道将兑换请求送达宿主本机环回端口，进入 PairingGrantStore 与会话兑换核验。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140" data-source-id="t3code" data-path="apps/server/src/cloud/ManagedEndpointRuntime.ts" data-start="33" data-end="140" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m8" data-msg-id="m8" data-certainty="verified">
+  <h3 class="idx-title">8 · 待批新设备在兑换阶段拦截</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">kind: self</span><span class="idx-pill pill-amber" data-tone="amber">host -&gt; host</span></div>
+  <p class="idx-desc">若引导凭证带待批标记且尚未经宿主本机人工批准（approveConnectDevice），PairingGrantStore 在兑换常规会话时返回待批错误拦下，直至本机批准后才放行继续兑换。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716" data-source-id="t3code" data-path="apps/server/src/auth/PairingGrantStore.ts" data-start="712" data-end="716" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/PairingGrantStore.ts L712-L716</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1331-L1337" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1331" data-end="1337" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1331-L1337</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m9" data-msg-id="m9" data-certainty="verified">
+  <h3 class="idx-title">9 · 核验通过签发常规会话并回传隧道</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">kind: reply</span><span class="idx-pill pill-green" data-tone="green">host -&gt; tunnel</span></div>
+  <p class="idx-desc">设备已信任或已获本机批准后，宿主完成引导凭证兑换并签发常规作用域会话，经隧道返回客户端。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1143-L1207" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1143" data-end="1207" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1143-L1207</span></a></div>
+</article>
+<article class="idx-item" data-item-id="msg:id:m10" data-msg-id="m10" data-certainty="verified">
+  <h3 class="idx-title">10 · 建立直连 HTTP/WS 会话（日常不经中继）</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">kind: reply</span><span class="idx-pill pill-green" data-tone="green">tunnel -&gt; client</span></div>
+  <p class="idx-desc">后续对话、代码读取与审批全在客户端与宿主之间经隧道直连完成；仅可选 Webhook 暂存与移动状态通知会经中继。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1579-L1615" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1579" data-end="1615" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1579-L1615</span></a></div>
+</article>
+<article class="idx-item" data-item-id="frag:frag-device-approval" data-frag-id="frag-device-approval">
+  <h3 class="idx-title">alt 组合片段（frag-device-approval）</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">kind: alt</span><span class="idx-pill pill-blue" data-tone="blue">operands: 2</span><span class="idx-pill pill-amber" data-tone="amber">[新设备待批尚未批准]</span><span class="idx-pill pill-amber" data-tone="amber">[已信任或已批准]</span></div>
+  <p class="idx-desc">宿主先签发带待批标记的引导凭证，未批准设备在兑换常规会话阶段被拦下，直至宿主本机人工批准后才放行兑换。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1306-L1335" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1306" data-end="1335" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1306-L1335</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716" data-source-id="t3code" data-path="apps/server/src/auth/PairingGrantStore.ts" data-start="712" data-end="716" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/PairingGrantStore.ts L712-L716</span></a></div>
+</article>
+      </div>
+    </details>
+  </div>
+  <script id="sequence-meta" type="application/json">{"expectedIndexIds":["part:client","part:relay","part:host","part:tunnel","msg:id:m1","msg:id:m2","msg:id:m3","msg:id:m4","msg:id:m5","msg:id:m6","msg:id:m7","msg:id:m8","msg:id:m9","msg:id:m10","frag:frag-device-approval"],"expectedLinks":{"part:client":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437","label":"t3code packages/client-runtime/src/authorization/service.ts L418-L437"}],"part:relay":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L697","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L697"}],"part:host":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1645-L1672"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1337","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1302-L1337"}],"part:tunnel":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140","label":"t3code apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140"}],"msg:id:m1":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L649"}],"msg:id:m2":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L649"}],"msg:id:m3":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1645-L1672"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1329","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1302-L1329"}],"msg:id:m4":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1656-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1656-L1672"}],"msg:id:m5":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L682-L697","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L682-L697"}],"msg:id:m6":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437","label":"t3code packages/client-runtime/src/authorization/service.ts L418-L437"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/http.ts#L426-L439","label":"t3code apps/server/src/auth/http.ts L426-L439"}],"msg:id:m7":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140","label":"t3code apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140"}],"msg:id:m8":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716","label":"t3code apps/server/src/auth/PairingGrantStore.ts L712-L716"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1331-L1337","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1331-L1337"}],"msg:id:m9":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1143-L1207","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1143-L1207"}],"msg:id:m10":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1579-L1615","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1579-L1615"}],"frag:frag-device-approval":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1306-L1335","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1306-L1335"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716","label":"t3code apps/server/src/auth/PairingGrantStore.ts L712-L716"}]},"panels":[{"panelId":"view-bootstrap","viewId":"bootstrap","expectedItems":["part:client","part:relay","part:host","part:tunnel","msg:id:m1","msg:id:m2","msg:id:m3","msg:id:m4","msg:id:m5","msg:id:m6","msg:id:m7","msg:id:m8","msg:id:m9","msg:id:m10","frag:frag-device-approval"],"expectedLinks":{"part:client":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437","label":"t3code packages/client-runtime/src/authorization/service.ts L418-L437"}],"part:relay":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L697","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L697"}],"part:host":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1645-L1672"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1337","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1302-L1337"}],"part:tunnel":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140","label":"t3code apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140"}],"msg:id:m1":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L649"}],"msg:id:m2":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L649","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L625-L649"}],"msg:id:m3":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1645-L1672"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1329","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1302-L1329"}],"msg:id:m4":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1656-L1672","label":"t3code apps/server/src/cloud/CloudLink.ts L1656-L1672"}],"msg:id:m5":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L682-L697","label":"t3code infra/relay/src/environments/EnvironmentConnector.ts L682-L697"}],"msg:id:m6":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/authorization/service.ts#L418-L437","label":"t3code packages/client-runtime/src/authorization/service.ts L418-L437"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/http.ts#L426-L439","label":"t3code apps/server/src/auth/http.ts L426-L439"}],"msg:id:m7":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140","label":"t3code apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140"}],"msg:id:m8":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716","label":"t3code apps/server/src/auth/PairingGrantStore.ts L712-L716"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1331-L1337","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1331-L1337"}],"msg:id:m9":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1143-L1207","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1143-L1207"}],"msg:id:m10":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1579-L1615","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1579-L1615"}],"frag:frag-device-approval":[{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1306-L1335","label":"t3code apps/server/src/auth/EnvironmentAuth.ts L1306-L1335"},{"kind":"cite","href":"https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716","label":"t3code apps/server/src/auth/PairingGrantStore.ts L712-L716"}]},"expectedMessages":10,"expectedFragments":1,"participants":[{"id":"client","centerX":152,"y":18,"h":54,"isCreated":false,"createStep":null,"hasDestroy":false,"llY1":72,"llY2":610},{"id":"relay","centerX":475,"y":18,"h":54,"isCreated":false,"createStep":null,"hasDestroy":false,"llY1":72,"llY2":610},{"id":"host","centerX":824,"y":18,"h":54,"isCreated":false,"createStep":null,"hasDestroy":false,"llY1":72,"llY2":610},{"id":"tunnel","centerX":1164,"y":18,"h":54,"isCreated":false,"createStep":null,"hasDestroy":false,"llY1":72,"llY2":610}],"activations":[{"id":"act-auto-2","participantId":"host","x":818,"y":158,"w":12,"h":104,"level":0,"startStep":1,"endStep":3},{"id":"act-auto-4","participantId":"host","x":818,"y":360,"w":12,"h":176,"level":0,"startStep":6,"endStep":8},{"id":"act-auto-1","participantId":"relay","x":469,"y":120,"w":12,"h":180,"level":0,"startStep":0,"endStep":4},{"id":"act-auto-3","participantId":"tunnel","x":1158,"y":322,"w":12,"h":274,"level":0,"startStep":5,"endStep":9}],"messages":[{"id":"m1","step":0,"from":"client","to":"relay","kind":"sync","certainty":"verified","expectedStartRange":{"x":152,"yMin":72,"yMax":610},"expectedEndRange":{"x":469,"yMin":120,"yMax":300},"rightNeighborEdgeX":null},{"id":"m2","step":1,"from":"relay","to":"host","kind":"sync","certainty":"verified","expectedStartRange":{"x":481,"yMin":120,"yMax":300},"expectedEndRange":{"x":818,"yMin":158,"yMax":262},"rightNeighborEdgeX":null},{"id":"m3","step":2,"from":"host","to":"host","kind":"self","certainty":"verified","expectedStartRange":{"x":830,"yMin":158,"yMax":262},"expectedEndRange":{"x":830,"yMin":158,"yMax":262},"rightNeighborEdgeX":1158},{"id":"m4","step":3,"from":"host","to":"relay","kind":"reply","certainty":"verified","expectedStartRange":{"x":818,"yMin":158,"yMax":262},"expectedEndRange":{"x":481,"yMin":120,"yMax":300},"rightNeighborEdgeX":null},{"id":"m5","step":4,"from":"relay","to":"client","kind":"reply","certainty":"verified","expectedStartRange":{"x":469,"yMin":120,"yMax":300},"expectedEndRange":{"x":152,"yMin":72,"yMax":610},"rightNeighborEdgeX":null},{"id":"m6","step":5,"from":"client","to":"tunnel","kind":"sync","certainty":"verified","expectedStartRange":{"x":152,"yMin":72,"yMax":610},"expectedEndRange":{"x":1158,"yMin":322,"yMax":596},"rightNeighborEdgeX":null},{"id":"m7","step":6,"from":"tunnel","to":"host","kind":"sync","certainty":"verified","expectedStartRange":{"x":1158,"yMin":322,"yMax":596},"expectedEndRange":{"x":830,"yMin":360,"yMax":536},"rightNeighborEdgeX":null},{"id":"m8","step":7,"from":"host","to":"host","kind":"self","certainty":"verified","expectedStartRange":{"x":830,"yMin":360,"yMax":536},"expectedEndRange":{"x":830,"yMin":360,"yMax":536},"rightNeighborEdgeX":1158},{"id":"m9","step":8,"from":"host","to":"tunnel","kind":"reply","certainty":"verified","expectedStartRange":{"x":830,"yMin":360,"yMax":536},"expectedEndRange":{"x":1158,"yMin":322,"yMax":596},"rightNeighborEdgeX":null},{"id":"m10","step":9,"from":"tunnel","to":"client","kind":"reply","certainty":"verified","expectedStartRange":{"x":1158,"yMin":322,"yMax":596},"expectedEndRange":{"x":152,"yMin":72,"yMax":610},"rightNeighborEdgeX":null}],"fragments":[{"id":"frag-device-approval","kind":"alt","memberMsgIds":["m8","m9"],"childFragIds":[],"allDescendantIds":[],"relatedParticipantIds":["host","tunnel"]}]}]}</script>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      root.dataset.js = '1';
+      const isStandalone = window.self === window.top;
+      if (isStandalone) root.dataset.standalone = '1';
+
+      const shell = document.querySelector('.diagram-shell');
+      const diagramId = shell.dataset.diagramId;
+      const sourceIndex = document.getElementById('diagram-source-index');
+      sourceIndex.open = location.hash === '#diagram-source-index';
+
+      const heroTitle = document.getElementById('hero-title');
+      const heroSubtitle = document.getElementById('hero-subtitle');
+      const tabBtns = [...document.querySelectorAll('.tab-btn')];
+      const panels = [...document.querySelectorAll('.view-panel')];
+      const stages = [...document.querySelectorAll('.svg-stage')];
+      const svgs = [...document.querySelectorAll('.arch-svg')];
+      const triggers = [...document.querySelectorAll('[data-item-id].part-node, [data-item-id].msg-label-trigger, [data-item-id].frag-tag-trigger')];
+      const articles = new Map([...sourceIndex.querySelectorAll('article[data-item-id]')].map(a => [a.dataset.itemId, a]));
+
+      const pop = document.getElementById('node-popover');
+      const popTitle = document.getElementById('pop-title');
+      const popPinTag = document.getElementById('pop-pin-tag');
+      const popPills = document.getElementById('pop-pills');
+      const popBody = document.getElementById('pop-body');
+      const popSources = document.getElementById('pop-sources');
+      const btnMotion = document.getElementById('toggle-motion');
+      const btnTheme = document.getElementById('toggle-theme');
+
+      function syncSvgMotion(paused) {
+        for (const svg of svgs) {
+          if (typeof svg.pauseAnimations === 'function') {
+            if (paused) svg.pauseAnimations();
+            else {
+              svg.unpauseAnimations();
+              if (typeof svg.setCurrentTime === 'function') {
+                try { svg.setCurrentTime(svg.getCurrentTime()); } catch {}
+              }
+            }
+          }
+        }
+      }
+      function setMotionPaused(paused) {
+        root.dataset.motion = paused ? 'paused' : 'running';
+        btnMotion.setAttribute('aria-pressed', String(paused));
+        btnMotion.textContent = paused ? '恢复动画' : '暂停动画';
+        syncSvgMotion(paused);
+      }
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) setMotionPaused(true);
+      btnMotion.addEventListener('click', () => setMotionPaused(root.dataset.motion !== 'paused'));
+
+      function setTheme(theme) {
+        if (theme === 'system') root.removeAttribute('data-theme');
+        else root.dataset.theme = theme;
+      }
+      btnTheme.addEventListener('click', () => {
+        const cur = root.dataset.theme === 'dark' ? 'dark' : 'light';
+        setTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+
+      const hoverCapable = () => window.matchMedia('(hover: hover)').matches;
+      const sm = { mode: 'closed', activeEl: null, hoverTimer: 0, closeTimer: 0, suppressedEl: null };
+      let trigHover = false, trigFocus = false, popHover = false, popFocusWithin = false;
+
+      function clearAllTimers() {
+        clearTimeout(sm.hoverTimer);
+        clearTimeout(sm.closeTimer);
+        sm.hoverTimer = 0;
+        sm.closeTimer = 0;
+      }
+
+      function clearHighlights() {
+        for (const svg of svgs) {
+          svg.classList.remove('has-focus');
+          for (const el of svg.querySelectorAll('.is-connected')) el.classList.remove('is-connected');
+        }
+      }
+
+      function highlightConnected(el) {
+        clearHighlights();
+        const svg = el.closest('.arch-svg');
+        if (!svg) return;
+        svg.classList.add('has-focus');
+        if (el.classList.contains('part-node')) {
+          const pid = el.dataset.participantId;
+          svg.querySelectorAll('.lifeline[data-participant-id="' + pid + '"], .activation[data-participant-id="' + pid + '"]').forEach(n => n.classList.add('is-connected'));
+          for (const mg of svg.querySelectorAll('.msg-group')) {
+            if (mg.dataset.from === pid || mg.dataset.to === pid) {
+              mg.classList.add('is-connected');
+              const pId = mg.dataset.pathId;
+              if (pId) svg.querySelector('.msg-label-group[data-path-id="' + pId + '"]')?.classList.add('is-connected');
+            }
+          }
+        } else if (el.classList.contains('msg-label-trigger')) {
+          el.classList.add('is-connected');
+          const pId = el.dataset.pathId;
+          const mg = pId ? svg.querySelector('.msg-group[data-path-id="' + pId + '"]') : null;
+          if (mg) {
+            mg.classList.add('is-connected');
+            const f = mg.dataset.from;
+            const t = mg.dataset.to;
+            svg.querySelectorAll('.lifeline[data-participant-id="' + f + '"], .lifeline[data-participant-id="' + t + '"], .activation[data-participant-id="' + f + '"], .activation[data-participant-id="' + t + '"]').forEach(n => n.classList.add('is-connected'));
+          }
+        } else if (el.classList.contains('frag-tag-trigger')) {
+          const fid = el.dataset.fragId;
+          const frag = (fid ? svg.querySelector('.fragment-group[data-frag-id="' + fid + '"]') : null) || el.closest('.fragment-group');
+          const mids = (frag?.dataset.memberMsgs || '').split(',').filter(Boolean);
+          for (const mid of mids) {
+            const mg = svg.querySelector('.msg-group[data-msg-id="' + mid + '"]');
+            if (mg) {
+              mg.classList.add('is-connected');
+              const pId = mg.dataset.pathId;
+              if (pId) svg.querySelector('.msg-label-group[data-path-id="' + pId + '"]')?.classList.add('is-connected');
+              svg.querySelectorAll('.lifeline[data-participant-id="' + mg.dataset.from + '"], .lifeline[data-participant-id="' + mg.dataset.to + '"], .activation[data-participant-id="' + mg.dataset.from + '"], .activation[data-participant-id="' + mg.dataset.to + '"]').forEach(n => n.classList.add('is-connected'));
+            }
+          }
+        }
+      }
+
+      function positionPopover(el) {
+        const nr = el.getBoundingClientRect();
+        const vw = root.clientWidth || window.innerWidth;
+        const vh = root.clientHeight || window.innerHeight;
+        const pw = pop.offsetWidth || 340;
+        const ph = pop.offsetHeight || 190;
+        let left = nr.left + nr.width / 2 - pw / 2;
+        left = Math.max(12, Math.min(vw - pw - 12, left));
+        let top = nr.bottom + 12;
+        if (top + ph > vh - 12) top = nr.top - ph - 12;
+        top = Math.max(12, Math.min(vh - ph - 12, top));
+        pop.style.left = Math.round(left) + 'px';
+        pop.style.top = Math.round(top) + 'px';
+      }
+
+      function closePopover({ suppress = false, restoreFocus = false } = {}) {
+        clearAllTimers();
+        const prev = sm.activeEl;
+        if (suppress && prev) sm.suppressedEl = prev;
+        else if (!suppress) sm.suppressedEl = null;
+        if (prev) {
+          prev.setAttribute('aria-expanded', 'false');
+          prev.classList.remove('is-active');
+        }
+        sm.mode = 'closed';
+        sm.activeEl = null;
+        trigHover = false;
+        trigFocus = false;
+        popHover = false;
+        popFocusWithin = false;
+        pop.hidden = true;
+        pop.removeAttribute('data-item-id');
+        popPinTag.hidden = true;
+        clearHighlights();
+
+        if (restoreFocus && prev && typeof prev.focus === 'function') {
+          const stg = prev.closest('.svg-stage');
+          if (stg && typeof prev.scrollIntoView === 'function') {
+            const nr = prev.getBoundingClientRect();
+            const sr = stg.getBoundingClientRect();
+            if (nr.right < sr.left + 8 || nr.left > sr.right - 8) {
+              prev.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+          }
+          prev.focus({ preventScroll: true });
+        }
+      }
+
+      function populateAndShow(el, targetMode) {
+        const art = articles.get(el.dataset.itemId);
+        if (!art) return;
+        clearAllTimers();
+        if (sm.activeEl && sm.activeEl !== el) {
+          sm.activeEl.setAttribute('aria-expanded', 'false');
+          sm.activeEl.classList.remove('is-active');
+        }
+        sm.activeEl = el;
+        sm.mode = targetMode;
+        pop.dataset.itemId = el.dataset.itemId || '';
+        popPinTag.hidden = targetMode !== 'pinned';
+        popTitle.textContent = art.querySelector('.idx-title')?.textContent ?? '';
+        const pillSpans = [...art.querySelectorAll('.idx-pill')].map(sp => {
+          const span = document.createElement('span');
+          span.className = 'pop-pill pill-' + (sp.dataset.tone || 'blue');
+          span.textContent = sp.textContent;
+          return span;
+        });
+        popPills.replaceChildren(...pillSpans);
+        popPills.hidden = pillSpans.length === 0;
+        popBody.textContent = art.querySelector('.idx-desc')?.textContent ?? '';
+
+        const controlledLinks = [...art.querySelectorAll('a.cite, a.ref-link')];
+        const citeTotal = controlledLinks.filter(x => x.classList.contains('cite')).length;
+        let citeSeq = 0;
+        const linkRows = controlledLinks.map(srcLink => {
+          const row = document.createElement('div');
+          row.className = 'pop-source-row';
+          const a = document.createElement('a');
+          a.setAttribute('href', srcLink.getAttribute('href') || '');
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          if (srcLink.classList.contains('cite')) {
+            citeSeq += 1;
+            const locText = (srcLink.textContent || '').trim();
+            a.className = 'cite pop-source-link';
+            a.title = locText;
+            a.setAttribute('aria-label', '查看源码：' + locText);
+            a.textContent = citeTotal > 1 ? ('查看源码 ' + citeSeq + ' ↗') : '查看源码 ↗';
+            const loc = document.createElement('span');
+            loc.className = 'pop-source-loc';
+            loc.textContent = locText;
+            row.append(a, loc);
+          } else {
+            const labelText = (srcLink.textContent || '').trim();
+            a.className = 'ref-link pop-source-link';
+            a.title = srcLink.getAttribute('href') || labelText;
+            a.textContent = labelText;
+            row.append(a);
+          }
+          return row;
+        });
+        popSources.replaceChildren(...linkRows);
+        popSources.hidden = linkRows.length === 0;
+
+        el.setAttribute('aria-expanded', 'true');
+        el.classList.add('is-active');
+        highlightConnected(el);
+        pop.hidden = false;
+        positionPopover(el);
+      }
+
+      function scheduleClose() {
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+        if (sm.mode !== 'preview' || trigHover || trigFocus || popHover || popFocusWithin) return;
+        sm.closeTimer = setTimeout(() => {
+          sm.closeTimer = 0;
+          const liveFocused = Boolean(sm.activeEl && (document.activeElement === sm.activeEl || pop.contains(document.activeElement)));
+          const liveHovered = Boolean(sm.activeEl && (sm.activeEl.matches(':hover') || pop.matches(':hover')));
+          if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered) {
+            closePopover({ suppress: false });
+          }
+        }, 180);
+      }
+
+      for (const el of triggers) {
+        el.addEventListener('pointerenter', e => {
+          if (e.pointerType === 'touch' || !hoverCapable()) return;
+          if (el === sm.activeEl) {
+            trigHover = true;
+            clearTimeout(sm.closeTimer);
+            sm.closeTimer = 0;
+            return;
+          }
+          if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;
+          if (sm.suppressedEl === el) return;
+          clearTimeout(sm.hoverTimer);
+          sm.hoverTimer = 0;
+          const panel = el.closest('.view-panel');
+          sm.hoverTimer = setTimeout(() => {
+            sm.hoverTimer = 0;
+            if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;
+            if (!panel || !panel.classList.contains('is-active')) return;
+            if (!el.matches(':hover')) return;
+            trigHover = true;
+            populateAndShow(el, 'preview');
+          }, 90);
+        });
+
+        el.addEventListener('pointerleave', e => {
+          if (e.pointerType === 'touch') return;
+          clearTimeout(sm.hoverTimer);
+          sm.hoverTimer = 0;
+          if (sm.suppressedEl === el && document.activeElement !== el) sm.suppressedEl = null;
+          if (sm.activeEl === el) {
+            trigHover = false;
+            scheduleClose();
+          }
+        });
+
+        el.addEventListener('focusin', () => {
+          if (sm.suppressedEl === el) return;
+          if (sm.mode === 'pinned' && sm.activeEl !== el) return;
+          clearAllTimers();
+          trigFocus = true;
+          if (sm.mode === 'pinned' && sm.activeEl === el) {
+            popPinTag.hidden = false;
+            return;
+          }
+          populateAndShow(el, 'preview');
+        });
+
+        el.addEventListener('focusout', () => {
+          if (sm.activeEl === el) trigFocus = false;
+          if (sm.suppressedEl === el) sm.suppressedEl = null;
+          if (sm.activeEl === el) scheduleClose();
+        });
+
+        el.addEventListener('click', e => {
+          e.stopPropagation();
+          clearAllTimers();
+          if (sm.mode === 'pinned' && sm.activeEl === el) {
+            closePopover({ suppress: true });
+          } else {
+            sm.suppressedEl = null;
+            populateAndShow(el, 'pinned');
+          }
+        });
+
+        el.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            clearAllTimers();
+            if (sm.mode === 'pinned' && sm.activeEl === el) {
+              closePopover({ suppress: true });
+            } else {
+              sm.suppressedEl = null;
+              trigFocus = true;
+              populateAndShow(el, 'pinned');
+            }
+          } else if (e.key === 'Tab' && !e.shiftKey && sm.activeEl === el && !pop.hidden) {
+            const firstLink = pop.querySelector('a.pop-source-link');
+            if (firstLink) {
+              e.preventDefault();
+              firstLink.focus();
+            }
+          }
+        });
+      }
+
+      pop.addEventListener('pointerenter', () => {
+        popHover = true;
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+      });
+      pop.addEventListener('pointerleave', () => {
+        popHover = false;
+        scheduleClose();
+      });
+      pop.addEventListener('focusin', () => {
+        popFocusWithin = true;
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+      });
+      pop.addEventListener('focusout', e => {
+        popFocusWithin = pop.contains(e.relatedTarget);
+        if (!popFocusWithin) scheduleClose();
+      });
+      pop.addEventListener('keydown', e => {
+        if (e.key === 'Tab' && sm.activeEl) {
+          const links = [...pop.querySelectorAll('a.pop-source-link')];
+          if (!links.length) return;
+          if (e.shiftKey && document.activeElement === links[0]) {
+            e.preventDefault();
+            sm.activeEl.focus();
+          } else if (!e.shiftKey && document.activeElement === links[links.length - 1]) {
+            e.preventDefault();
+            const activePanel = sm.activeEl.closest('.view-panel');
+            const panelTriggers = activePanel
+              ? [...activePanel.querySelectorAll('[data-item-id].part-node, [data-item-id].msg-label-trigger, [data-item-id].frag-tag-trigger')]
+              : triggers;
+            const nextEl = panelTriggers[panelTriggers.indexOf(sm.activeEl) + 1] ?? sourceIndex.querySelector('summary');
+            closePopover({ suppress: false });
+            if (nextEl) nextEl.focus();
+          }
+        }
+      });
+
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && sm.activeEl) {
+          e.preventDefault();
+          closePopover({ suppress: true, restoreFocus: true });
+        }
+      });
+      document.addEventListener('pointerdown', e => {
+        if (sm.activeEl && !e.target.closest('[data-item-id].part-node, [data-item-id].msg-label-trigger, [data-item-id].frag-tag-trigger, #node-popover')) {
+          closePopover({ suppress: false });
+        }
+      });
+      window.addEventListener('resize', () => { if (sm.activeEl && !pop.hidden) positionPopover(sm.activeEl); });
+      window.addEventListener('scroll', () => { if (sm.activeEl && !pop.hidden) positionPopover(sm.activeEl); }, { passive: true });
+      for (const stage of stages) {
+        stage.addEventListener('scroll', () => {
+          if (!sm.activeEl || pop.hidden) return;
+          if (sm.activeEl.closest('.svg-stage') === stage) {
+            const nr = sm.activeEl.getBoundingClientRect();
+            const sr = stage.getBoundingClientRect();
+            if (sm.mode === 'preview' && !popFocusWithin && (nr.right < sr.left + 8 || nr.left > sr.right - 8)) {
+              closePopover({ suppress: false });
+              return;
+            }
+          }
+          positionPopover(sm.activeEl);
+        }, { passive: true });
+      }
+
+      const layoutMode = shell.dataset.layoutMode === 'responsive' ? 'responsive' : 'tabs';
+      const isResponsive = layoutMode === 'responsive';
+
+      function syncStageScrollState() {
+        for (const p of panels) {
+          const stage = p.querySelector('.svg-stage');
+          if (!stage) continue;
+          if (!p.classList.contains('is-active')) {
+            delete p.dataset.scrollable;
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+            continue;
+          }
+          const scrollable = stage.scrollWidth > stage.clientWidth + 1;
+          if (scrollable) {
+            p.dataset.scrollable = '1';
+            stage.setAttribute('tabindex', '0');
+            stage.setAttribute('role', 'region');
+            stage.setAttribute('aria-label', '可左右滚动查看时序画布');
+          } else {
+            p.dataset.scrollable = '0';
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+          }
+        }
+      }
+
+      let lastReportedHeight = 0;
+      let heightRafId = 0;
+      function measureNaturalHeight() {
+        const prevOverflow = root.style.overflow;
+        root.style.overflow = 'hidden';
+        let h = 0;
+        try {
+          syncStageScrollState();
+          h = Math.ceil(shell.getBoundingClientRect().height);
+        } finally {
+          root.style.overflow = prevOverflow;
+          syncStageScrollState();
+        }
+        return h;
+      }
+      function reportHeightNow() {
+        heightRafId = 0;
+        if (isStandalone) return;
+        const h = measureNaturalHeight();
+        if (h > 0 && Math.abs(h - lastReportedHeight) >= 1) {
+          lastReportedHeight = h;
+          window.parent.postMessage({ type: 'rpr-diagram-resize', diagramId, height: h }, '*');
+        }
+      }
+      function scheduleReportHeight() {
+        if (isStandalone) return;
+        if (heightRafId) return;
+        heightRafId = setTimeout(reportHeightNow, 0);
+      }
+
+      function switchView(targetPanelId) {
+        if (isResponsive) return;
+        closePopover({ suppress: false });
+        for (const btn of tabBtns) {
+          const sel = btn.getAttribute('aria-controls') === targetPanelId;
+          btn.classList.toggle('is-selected', sel);
+          btn.setAttribute('aria-selected', String(sel));
+          if (sel) {
+            if (btn.dataset.viewTitle) heroTitle.textContent = btn.dataset.viewTitle;
+            if (btn.dataset.viewSubtitle) heroSubtitle.textContent = btn.dataset.viewSubtitle;
+          }
+        }
+        for (const p of panels) {
+          p.classList.toggle('is-active', p.id === targetPanelId);
+          if (p.id === targetPanelId) {
+            const st = p.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+          }
+        }
+        syncStageScrollState();
+        requestAnimationFrame(() => syncSvgMotion(root.dataset.motion === 'paused'));
+        scheduleReportHeight();
+      }
+
+      if (isResponsive) {
+        const responsiveEntries = panels
+          .map(p => ({ panel: p, minWidth: Number(p.dataset.layoutMinWidth || '0') }))
+          .sort((a, b) => a.minWidth - b.minWidth)
+          .map(e => ({ ...e, mq: e.minWidth > 0 ? window.matchMedia('(min-width: ' + e.minWidth + 'px)') : null }));
+
+        const applyResponsiveLayout = () => {
+          let chosen = responsiveEntries[0]?.panel || null;
+          for (let i = responsiveEntries.length - 1; i >= 0; i -= 1) {
+            const entry = responsiveEntries[i];
+            if (entry.minWidth === 0 || (entry.mq && entry.mq.matches)) {
+              chosen = entry.panel;
+              break;
+            }
+          }
+          if (!chosen) return;
+          let changed = false;
+          for (const p of panels) {
+            const active = p === chosen;
+            if (p.classList.contains('is-active') !== active) changed = true;
+            p.classList.toggle('is-active', active);
+          }
+          if (changed) {
+            closePopover({ suppress: false });
+            const st = chosen.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+            syncSvgMotion(root.dataset.motion === 'paused');
+            requestAnimationFrame(() => syncSvgMotion(root.dataset.motion === 'paused'));
+          }
+          syncStageScrollState();
+          scheduleReportHeight();
+        };
+        for (const entry of responsiveEntries) {
+          if (entry.mq) entry.mq.addEventListener('change', applyResponsiveLayout);
+        }
+        window.addEventListener('resize', applyResponsiveLayout);
+        applyResponsiveLayout();
+      } else {
+        for (const btn of tabBtns) {
+          btn.addEventListener('click', () => switchView(btn.getAttribute('aria-controls')));
+        }
+      }
+
+      function resolvePanelByHash(rawHash) {
+        if (!rawHash || rawHash === '#' || rawHash === '#diagram-source-index') return null;
+        let decoded = rawHash.slice(1);
+        try { decoded = decodeURIComponent(decoded); } catch {}
+        const byId = panels.find(p => p.id === decoded);
+        if (byId) return byId.id;
+        const byView = panels.find(p => p.dataset.viewPanel === decoded);
+        if (byView) return byView.id;
+        if (decoded.startsWith('view-')) {
+          const stripped = decoded.slice(5);
+          const byStripped = panels.find(p => p.dataset.viewPanel === stripped);
+          if (byStripped) return byStripped.id;
+        }
+        return null;
+      }
+
+      function applyLocationHash() {
+        if (location.hash === '#diagram-source-index') {
+          sourceIndex.open = true;
+          syncStageScrollState();
+          scheduleReportHeight();
+          return;
+        }
+        if (isResponsive) return;
+        const targetPanelId = resolvePanelByHash(location.hash);
+        if (targetPanelId) switchView(targetPanelId);
+      }
+      window.addEventListener('hashchange', applyLocationHash);
+      sourceIndex.addEventListener('toggle', () => { syncStageScrollState(); scheduleReportHeight(); });
+      window.addEventListener('resize', () => { syncStageScrollState(); scheduleReportHeight(); });
+
+      applyLocationHash();
+      syncStageScrollState();
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => { syncStageScrollState(); scheduleReportHeight(); }).observe(shell);
+      }
+
+      if (!isStandalone) {
+        window.addEventListener('message', event => {
+          if (event.source !== window.parent) return;
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'rpr-theme-change' && (msg.theme === 'light' || msg.theme === 'dark' || msg.theme === 'system')) {
+            setTheme(msg.theme);
+          } else if (msg.type === 'rpr-view-change' && (msg.view === 'read' || msg.view === 'audit')) {
+            root.dataset.view = msg.view;
+          }
+        });
+        window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => { syncStageScrollState(); scheduleReportHeight(); }).catch(() => {});
+        }
+        reportHeightNow();
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1594 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>持久化状态主轴、五类终态与读取期捕获待定守卫</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --canvas-bg: light-dark(#f7f9fc, #0b1120);
+      --canvas-dot: light-dark(#cbd5e1, #1e293b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --ink-subtle: light-dark(#64748b, #94a3b8);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-elevated: light-dark(#ffffff, #15223b);
+      --border: light-dark(#e2e8f0, #253451);
+      --tab-track: light-dark(#e9eef5, #142038);
+      --tab-active-bg: light-dark(#ffffff, #1e2f50);
+      --tab-active-ink: light-dark(#1d4ed8, #93c5fd);
+
+      --blue-accent: light-dark(#2563eb, #60a5fa);
+      --blue-border: light-dark(#93c5fd, #1e40af);
+      --blue-tint: light-dark(#eff6ff, #0f1d38);
+      --blue-code: light-dark(#1d4ed8, #93c5fd);
+      --blue-pill-bg: light-dark(#eff6ff, #14264a);
+      --blue-pill-border: light-dark(#bfdbfe, #1d4ed8);
+      --blue-pill-ink: light-dark(#1d4ed8, #bfdbfe);
+      --blue-zone-bg: light-dark(rgba(239, 246, 255, 0.58), rgba(30, 58, 138, 0.16));
+      --blue-zone-border: light-dark(#93c5fd, #2563eb);
+
+      --amber-accent: light-dark(#d97706, #fbbf24);
+      --amber-border: light-dark(#fcd34d, #92400e);
+      --amber-tint: light-dark(#fffbeb, #241908);
+      --amber-code: light-dark(#b45309, #fcd34d);
+      --amber-pill-bg: light-dark(#fffbeb, #2b1d07);
+      --amber-pill-border: light-dark(#fde68a, #b45309);
+      --amber-pill-ink: light-dark(#b45309, #fde68a);
+      --amber-zone-bg: light-dark(rgba(255, 251, 235, 0.62), rgba(120, 53, 15, 0.16));
+      --amber-zone-border: light-dark(#f59e0b, #b45309);
+
+      --purple-accent: light-dark(#7c3aed, #a78bfa);
+      --purple-border: light-dark(#c4b5fd, #5b21b6);
+      --purple-tint: light-dark(#f5f3ff, #1c1233);
+      --purple-code: light-dark(#6d28d9, #c4b5fd);
+      --purple-pill-bg: light-dark(#f5f3ff, #231642);
+      --purple-pill-border: light-dark(#ddd6fe, #6d28d9);
+      --purple-pill-ink: light-dark(#6d28d9, #ddd6fe);
+      --purple-zone-bg: light-dark(rgba(245, 243, 255, 0.62), rgba(76, 29, 149, 0.18));
+      --purple-zone-border: light-dark(#c4b5fd, #7c3aed);
+
+      --green-accent: light-dark(#059669, #34d399);
+      --green-border: light-dark(#6ee7b7, #065f46);
+      --green-tint: light-dark(#ecfdf5, #08231b);
+      --green-code: light-dark(#047857, #6ee7b7);
+      --green-pill-bg: light-dark(#ecfdf5, #092b21);
+      --green-pill-border: light-dark(#a7f3d0, #059669);
+      --green-pill-ink: light-dark(#047857, #a7f3d0);
+      --green-zone-bg: light-dark(rgba(236, 253, 245, 0.62), rgba(6, 78, 59, 0.17));
+      --green-zone-border: light-dark(#6ee7b7, #059669);
+
+      --red-accent: light-dark(#e11d48, #fb7185);
+      --red-border: light-dark(#fda4af, #9f1239);
+      --red-tint: light-dark(#fff1f2, #2b0d17);
+      --red-code: light-dark(#be123c, #fda4af);
+      --red-pill-bg: light-dark(#fff1f2, #330f1b);
+      --red-pill-border: light-dark(#fecdd3, #be123c);
+      --red-pill-ink: light-dark(#be123c, #fecdd3);
+      --red-zone-bg: light-dark(rgba(255, 241, 242, 0.62), rgba(136, 19, 55, 0.16));
+      --red-zone-border: light-dark(#fda4af, #e11d48);
+
+      --slate-pill-bg: light-dark(#ffffff, #162238);
+      --slate-pill-border: light-dark(#cbd5e1, #334155);
+      --slate-pill-ink: light-dark(#475569, #cbd5e1);
+      --slate-zone-bg: light-dark(rgba(255, 255, 255, 0.66), rgba(15, 23, 42, 0.48));
+      --slate-zone-border: light-dark(#94a3b8, #475569);
+
+      --unverified-stroke: light-dark(#64748b, #94a3b8);
+      --unverified-pill-bg: light-dark(#f8fafc, #1e293b);
+      --unverified-pill-border: light-dark(#94a3b8, #64748b);
+      --unverified-pill-ink: light-dark(#334155, #e2e8f0);
+    }
+
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .diagram-shell {
+      position: relative;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 20px 22px;
+    }
+
+    .corner-controls {
+      display: none;
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      gap: 6px;
+      align-items: center;
+      z-index: 10;
+    }
+    html[data-js="1"] .corner-controls { display: inline-flex; }
+    .micro-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-subtle);
+      font: 500 12px/1 var(--font-sans);
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+    }
+    .micro-btn:hover { color: var(--ink); border-color: var(--blue-border); }
+    .micro-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+    .standalone-only { display: none; }
+    html[data-standalone="1"] .standalone-only { display: inline-flex; }
+
+    .diagram-head {
+      text-align: center;
+      margin-bottom: 16px;
+      padding: 0 110px;
+    }
+    .diagram-head h1 {
+      margin: 0 0 6px;
+      font-size: clamp(22px, 2.7vw, 31px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      color: var(--ink);
+    }
+    .subtitle {
+      margin: 0 auto;
+      max-width: 760px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+
+    .tabs {
+      display: none;
+      margin: 14px auto 0;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--tab-track);
+      border: 1px solid var(--border);
+      gap: 4px;
+      align-items: center;
+      justify-content: center;
+      width: fit-content;
+    }
+    html[data-js="1"] .tabs { display: inline-flex; }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font: 600 13px/1 var(--font-sans);
+      padding: 8px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    }
+    .tab-btn:hover { color: var(--ink); }
+    .tab-btn.is-selected {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-ink);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+    .tab-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    .view-panel { display: block; margin-top: 10px; container-type: inline-size; }
+    .nojs-view-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      margin: 18px 0 8px;
+      text-align: center;
+    }
+    html[data-js="1"] .nojs-view-title { display: none; }
+    html[data-js="1"] .view-panel { display: none; }
+    html[data-js="1"] .view-panel.is-active { display: block; }
+
+
+    .stage-scroll-hint {
+      display: none;
+      margin: 0 0 8px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-muted);
+      font: 600 12px/1.35 var(--font-sans);
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    html[data-js="1"] .view-panel[data-scrollable="1"] .stage-scroll-hint { display: flex; }
+    @container (max-width: 934px) {
+      html:not([data-js="1"]) #view-main .stage-scroll-hint { display: flex; }
+    }
+
+    .svg-stage { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .svg-stage:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 8px; }
+    .arch-svg {
+      display: block;
+      width: 100%;
+      min-width: var(--svg-min-w, 0px);
+      height: auto;
+      user-select: none;
+    }
+
+    .zone-box { stroke-width: 1.3; stroke-dasharray: 5 4; }
+    .zone-pill { stroke-width: 1; }
+    .zone-label { font: 600 11.5px/1 var(--font-sans); letter-spacing: 0.01em; }
+
+    .zone-blue .zone-box { fill: var(--blue-zone-bg); stroke: var(--blue-zone-border); }
+    .zone-blue .zone-pill { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .zone-blue .zone-label { fill: var(--blue-pill-ink); }
+
+    .zone-slate .zone-box { fill: var(--slate-zone-bg); stroke: var(--slate-zone-border); }
+    .zone-slate .zone-pill { fill: var(--slate-pill-bg); stroke: var(--slate-pill-border); }
+    .zone-slate .zone-label { fill: var(--slate-pill-ink); }
+
+    .zone-amber .zone-box { fill: var(--amber-zone-bg); stroke: var(--amber-zone-border); }
+    .zone-amber .zone-pill { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .zone-amber .zone-label { fill: var(--amber-pill-ink); }
+
+    .zone-purple .zone-box { fill: var(--purple-zone-bg); stroke: var(--purple-zone-border); }
+    .zone-purple .zone-pill { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .zone-purple .zone-label { fill: var(--purple-pill-ink); }
+
+    .zone-green .zone-box { fill: var(--green-zone-bg); stroke: var(--green-zone-border); }
+    .zone-green .zone-pill { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .zone-green .zone-label { fill: var(--green-pill-ink); }
+
+    .zone-red .zone-box { fill: var(--red-zone-bg); stroke: var(--red-zone-border); }
+    .zone-red .zone-pill { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .zone-red .zone-label { fill: var(--red-pill-ink); }
+
+    .node { cursor: pointer; outline: none; transition: opacity 150ms ease; }
+    .node-focus-ring { fill: none; stroke-width: 2; opacity: 0; transition: opacity 140ms ease; }
+    .node-double-ring { fill: none; stroke-width: 1.5; opacity: 0.72; }
+    .node:hover .node-focus-ring,
+    .node:focus-visible .node-focus-ring,
+    .node.is-active .node-focus-ring { opacity: 1; }
+
+    .card-bg { fill: var(--surface); }
+    .card-border { fill: none; stroke-width: 1.2; }
+    .shape-double .card-border { stroke-width: 1.85; }
+    .card-title { font: 700 14.5px/1 var(--font-sans); fill: var(--ink); }
+    .card-code { font: 600 11.5px/1 var(--font-mono); }
+    .card-summary { font: 400 11.5px/1 var(--font-sans); fill: var(--ink-muted); }
+    .role-badge-bg { fill: var(--tab-track); stroke: var(--border); stroke-width: 1; }
+    .role-badge-txt { font: 600 9.5px/1 var(--font-sans); fill: var(--ink-muted); }
+    .initial-dot { fill: var(--blue-accent); }
+
+    .node-blue .card-bar { fill: var(--blue-accent); }
+    .node-blue .card-border, .node-blue .node-double-ring, .node-blue .node-focus-ring { stroke: var(--blue-border); }
+    .node-blue.shape-double .card-border, .node-blue.shape-double .node-double-ring, .node-blue.is-active .node-focus-ring, .node-blue:focus-visible .node-focus-ring { stroke: var(--blue-accent); }
+    .node-blue.surface-tint .card-bg { fill: var(--blue-tint); }
+    .node-blue .card-code { fill: var(--blue-code); }
+
+    .node-amber .card-bar { fill: var(--amber-accent); }
+    .node-amber .card-border, .node-amber .node-double-ring, .node-amber .node-focus-ring { stroke: var(--amber-border); }
+    .node-amber.shape-double .card-border, .node-amber.shape-double .node-double-ring, .node-amber.is-active .node-focus-ring, .node-amber:focus-visible .node-focus-ring { stroke: var(--amber-accent); }
+    .node-amber.surface-tint .card-bg { fill: var(--amber-tint); }
+    .node-amber .card-code { fill: var(--amber-code); }
+
+    .node-purple .card-bar { fill: var(--purple-accent); }
+    .node-purple .card-border, .node-purple .node-double-ring, .node-purple .node-focus-ring { stroke: var(--purple-border); }
+    .node-purple.shape-double .card-border, .node-purple.shape-double .node-double-ring, .node-purple.is-active .node-focus-ring, .node-purple:focus-visible .node-focus-ring { stroke: var(--purple-accent); }
+    .node-purple.surface-tint .card-bg { fill: var(--purple-tint); }
+    .node-purple .card-code { fill: var(--purple-code); }
+
+    .node-green .card-bar { fill: var(--green-accent); }
+    .node-green .card-border, .node-green .node-double-ring, .node-green .node-focus-ring { stroke: var(--green-border); }
+    .node-green.shape-double .card-border, .node-green.shape-double .node-double-ring, .node-green.is-active .node-focus-ring, .node-green:focus-visible .node-focus-ring { stroke: var(--green-accent); }
+    .node-green.surface-tint .card-bg { fill: var(--green-tint); }
+    .node-green .card-code { fill: var(--green-code); }
+
+    .node-red .card-bar { fill: var(--red-accent); }
+    .node-red .card-border, .node-red .node-double-ring, .node-red .node-focus-ring { stroke: var(--red-border); }
+    .node-red.shape-double .card-border, .node-red.shape-double .node-double-ring, .node-red.is-active .node-focus-ring, .node-red:focus-visible .node-focus-ring { stroke: var(--red-accent); }
+    .node-red.surface-tint .card-bg { fill: var(--red-tint); }
+    .node-red .card-code { fill: var(--red-code); }
+
+    .edge { transition: opacity 160ms ease; }
+    .edge-label-group { transition: opacity 160ms ease; }
+    .tr-trigger { cursor: pointer; outline: none; }
+    .edge-pill-focus { fill: none; stroke: var(--blue-accent); stroke-width: 2; opacity: 0; transition: opacity 120ms ease; }
+    .tr-trigger:hover .edge-pill-focus,
+    .tr-trigger:focus-visible .edge-pill-focus,
+    .tr-trigger.is-active .edge-pill-focus { opacity: 1; }
+    .edge-track {
+      fill: none;
+      stroke-width: 1.75;
+      stroke-dasharray: 6 4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      animation: edgeDashFlow 1.15s linear infinite;
+    }
+    .edge-pill { stroke-width: 1; }
+    .edge-pill-text { font: 600 11px/1 var(--font-sans); }
+    .particle-halo { opacity: 0.28; }
+    .particle-core { stroke: var(--surface); stroke-width: 1.1; }
+
+    .marker-blue { fill: var(--blue-accent); }
+    .edge-blue .edge-track { stroke: var(--blue-accent); }
+    .edge-blue .edge-start, .edge-blue .particle-halo, .edge-blue .particle-core { fill: var(--blue-accent); }
+    .edge-blue .edge-pill { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .edge-blue .edge-pill-text { fill: var(--blue-pill-ink); }
+
+    .marker-amber { fill: var(--amber-accent); }
+    .edge-amber .edge-track { stroke: var(--amber-accent); }
+    .edge-amber .edge-start, .edge-amber .particle-halo, .edge-amber .particle-core { fill: var(--amber-accent); }
+    .edge-amber .edge-pill { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .edge-amber .edge-pill-text { fill: var(--amber-pill-ink); }
+
+    .marker-purple { fill: var(--purple-accent); }
+    .edge-purple .edge-track { stroke: var(--purple-accent); }
+    .edge-purple .edge-start, .edge-purple .particle-halo, .edge-purple .particle-core { fill: var(--purple-accent); }
+    .edge-purple .edge-pill { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .edge-purple .edge-pill-text { fill: var(--purple-pill-ink); }
+
+    .marker-green { fill: var(--green-accent); }
+    .edge-green .edge-track { stroke: var(--green-accent); }
+    .edge-green .edge-start, .edge-green .particle-halo, .edge-green .particle-core { fill: var(--green-accent); }
+    .edge-green .edge-pill { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .edge-green .edge-pill-text { fill: var(--green-pill-ink); }
+
+    .marker-red { fill: var(--red-accent); }
+    .edge-red .edge-track { stroke: var(--red-accent); }
+    .edge-red .edge-start, .edge-red .particle-halo, .edge-red .particle-core { fill: var(--red-accent); }
+    .edge-red .edge-pill { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .edge-red .edge-pill-text { fill: var(--red-pill-ink); }
+
+    .edge-unverified .edge-track {
+      animation: none;
+      stroke: var(--unverified-stroke);
+      stroke-dasharray: 2 5;
+      stroke-width: 1.5;
+    }
+    .edge-label-group.edge-unverified .edge-pill {
+      fill: var(--unverified-pill-bg);
+      stroke: var(--unverified-pill-border);
+      stroke-dasharray: 3 2;
+    }
+    .edge-label-group.edge-unverified .edge-pill-text {
+      fill: var(--unverified-pill-ink);
+    }
+
+    .arch-svg.has-focus .edge:not(.edge-connected):not(.edge-unverified),
+    .arch-svg.has-focus .edge-label-group:not(.edge-connected):not(.edge-unverified) { opacity: 0.34; }
+    .arch-svg.has-focus .edge.edge-connected:not(.edge-unverified) .edge-track { stroke-width: 2.35; }
+
+    @keyframes edgeDashFlow {
+      from { stroke-dashoffset: 20; }
+      to { stroke-dashoffset: 0; }
+    }
+    html[data-motion="paused"] .edge-flow { animation-play-state: paused; }
+    @media (prefers-reduced-motion: reduce) {
+      .edge-flow { animation: none !important; }
+      .edge-particle { display: none; }
+    }
+
+    .popover {
+      position: fixed;
+      z-index: 60;
+      width: min(356px, calc(100% - 24px));
+      max-height: min(440px, calc(100vh - 24px));
+      overflow-y: auto;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px 17px 14px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 3px 10px rgba(15, 23, 42, 0.06);
+      color: var(--ink);
+    }
+    .popover[hidden] { display: none; }
+    .pop-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 8px;
+    }
+    .pop-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+    .pop-pin-tag {
+      flex-shrink: 0;
+      font: 600 10.5px/1.2 var(--font-sans);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--blue-pill-bg);
+      border: 1px solid var(--blue-pill-border);
+      color: var(--blue-pill-ink);
+    }
+    .pop-pin-tag[hidden] { display: none; }
+    .pop-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 0 0 10px;
+    }
+    .pop-pills[hidden] { display: none; }
+    .pop-pill {
+      display: inline-block;
+      font: 600 11.5px/1.25 var(--font-mono);
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      word-break: break-word;
+    }
+    .pop-pill.pill-blue { background: var(--blue-pill-bg); border-color: var(--blue-pill-border); color: var(--blue-pill-ink); }
+    .pop-pill.pill-amber { background: var(--amber-pill-bg); border-color: var(--amber-pill-border); color: var(--amber-pill-ink); }
+    .pop-pill.pill-purple { background: var(--purple-pill-bg); border-color: var(--purple-pill-border); color: var(--purple-pill-ink); }
+    .pop-pill.pill-green { background: var(--green-pill-bg); border-color: var(--green-pill-border); color: var(--green-pill-ink); }
+    .pop-pill.pill-red { background: var(--red-pill-bg); border-color: var(--red-pill-border); color: var(--red-pill-ink); }
+    .pop-body {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 1.62;
+      color: var(--ink-muted);
+    }
+    .pop-sources {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+    }
+    .pop-sources[hidden] { display: none; }
+    .pop-source-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 8px;
+    }
+    .pop-source-link {
+      font: 600 12.5px/1.3 var(--font-sans);
+      color: var(--blue-accent);
+      text-decoration: none;
+    }
+    .pop-source-link:hover { text-decoration: underline; }
+    .pop-source-link:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 3px; }
+    .pop-source-loc {
+      display: none;
+      font: 400 11px/1.35 var(--font-mono);
+      color: var(--ink-subtle);
+      overflow-wrap: anywhere;
+    }
+    html[data-view="audit"] .pop-sources {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    html[data-view="audit"] .pop-source-loc { display: inline; }
+
+    #diagram-source-index {
+      margin-top: 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 90%, transparent);
+      padding: 10px 14px;
+    }
+    #diagram-source-index > summary {
+      cursor: pointer;
+      font: 600 12.5px/1.4 var(--font-sans);
+      color: var(--ink-muted);
+      list-style-position: inside;
+    }
+    html[data-view="audit"] #diagram-source-index > summary {
+      color: var(--amber-code);
+      outline: 2px solid var(--amber-accent);
+      outline-offset: 4px;
+      border-radius: 6px;
+    }
+    .idx-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px;
+    }
+    .idx-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 10px 12px;
+    }
+    .idx-title { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
+    .idx-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .idx-pill {
+      font: 600 11px/1.2 var(--font-mono);
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      color: var(--ink-muted);
+    }
+    .idx-desc { margin: 0 0 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink-muted); }
+    .idx-cites { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+    .idx-cites a.cite, .idx-cites a.ref-link {
+      color: var(--blue-accent);
+      text-decoration: none;
+      font-family: var(--font-mono);
+      overflow-wrap: anywhere;
+    }
+    .idx-cites a.ref-link { font-family: var(--font-sans); }
+    .idx-cites a.cite:hover, .idx-cites a.ref-link:hover { text-decoration: underline; }
+
+    @media (max-width: 680px) {
+      .diagram-head { padding: 0; }
+      .corner-controls { position: static; justify-content: center; margin-bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="diagram-shell" data-diagram-id="f4-run-lifecycle" data-diagram-kind="interactive-lifecycle" data-geometry-contract="1" data-layout-mode="tabs" data-expected-views="1" data-citation-mode="v3-strict">
+    <div class="corner-controls js-only">
+      <button type="button" id="toggle-motion" class="micro-btn" aria-pressed="false">暂停动画</button>
+      <button type="button" id="toggle-theme" class="micro-btn standalone-only">切换明暗</button>
+    </div>
+    <header class="diagram-head">
+      <h1 id="hero-title">持久化状态主轴、五类终态与读取期捕获待定守卫</h1>
+      <p id="hero-subtitle" class="subtitle">区分 10 种持久化 Run 状态、历史 waiting 兼容态与两项非持久化观测（捕获待定守卫与独立请求表）</p>
+      
+    </header>
+    <main class="diagram-views">
+      <section class="view-panel is-active" id="view-main" data-view-panel="main" role="tabpanel">
+  <p class="stage-scroll-hint">画布较宽，可左右滑动查看完整状态链 ↔</p>
+  <div class="svg-stage">
+    <svg class="arch-svg" viewBox="0 0 1320 644" data-view-id="main" data-expected-tracks="11" data-min-readable-width="936" style="--svg-min-w: 936px" role="img" aria-label="持久化状态主轴、五类终态与读取期捕获待定守卫">
+      <defs>
+        <filter id="card-shadow-v0" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/></filter>
+        <marker id="arrow-v0-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-blue"/></marker>
+      <marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-amber"/></marker>
+      <marker id="arrow-v0-purple" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-purple"/></marker>
+      <marker id="arrow-v0-green" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-green"/></marker>
+      <marker id="arrow-v0-red" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-red"/></marker>
+      </defs>
+      <g class="layer-zones"><g class="zone zone-slate">
+  <rect class="zone-box" x="20" y="24" width="454" height="196" rx="16" ry="16"/>
+  <rect class="zone-pill" x="36" y="12" width="111" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="91.5" y="27.5" text-anchor="middle">准备与排队阶段</text>
+</g>
+<g class="zone zone-blue">
+  <rect class="zone-box" x="500" y="24" width="800" height="196" rx="16" ry="16"/>
+  <rect class="zone-pill" x="516" y="12" width="111" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="571.5" y="27.5" text-anchor="middle">执行与停等阶段</text>
+</g>
+<g class="zone zone-green">
+  <rect class="zone-box" x="20" y="250" width="1280" height="194" rx="16" ry="16"/>
+  <rect class="zone-pill" x="36" y="238" width="190" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="131" y="253.5" text-anchor="middle">五类持久化终态（Terminal）</text>
+</g>
+<g class="zone zone-amber">
+  <rect class="zone-box" x="20" y="474" width="1280" height="144" rx="16" ry="16"/>
+  <rect class="zone-pill" x="36" y="462" width="424" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="248" y="477.5" text-anchor="middle">非持久化观测与独立请求表说明（Observation · 非 Run 持久化迁移）</text>
+</g></g>
+      <g class="layer-edges"><g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-t0" data-edge-id="t-prep-start" data-from="preparing" data-to="starting">
+  <path id="ep-v0-t0" class="edge-track edge-flow" data-path-id="ep-v0-t0" d="M 114 94 L 114 73 Q 114 62 125 62 L 625 62 Q 636 62 636 73 L 636 94" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="114" cy="94" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t0"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-t1" data-edge-id="t-q-start" data-from="queued" data-to="starting">
+  <path id="ep-v0-t1" class="edge-track edge-flow" data-path-id="ep-v0-t1" d="M 452 138 L 560 138" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="452" cy="138" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t1"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-t2" data-edge-id="t-start-run" data-from="starting" data-to="running">
+  <path id="ep-v0-t2" class="edge-track edge-flow" data-path-id="ep-v0-t2" d="M 712 138 L 820 138" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="712" cy="138" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-1.10s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t2"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v0-t3" data-edge-id="t-run-steer" data-from="running" data-to="running" data-self-loop="1" data-self-loop-side="top">
+  <path id="ep-v0-t3" class="edge-track edge-flow" data-path-id="ep-v0-t3" d="M 870 94 L 870 70 Q 870 58 882 58 L 922 58 Q 934 58 934 70 L 934 94" marker-end="url(#arrow-v0-purple)"/>
+  <circle class="edge-start" cx="870" cy="94" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-1.65s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t3"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v0-t4" data-edge-id="t-run-done" data-from="running" data-to="completed">
+  <path id="ep-v0-t4" class="edge-track edge-flow" data-path-id="ep-v0-t4" d="M 868 182 L 868 225 Q 868 236 857 236 L 133 236 Q 122 236 122 247 L 122 300" marker-end="url(#arrow-v0-green)"/>
+  <circle class="edge-start" cx="868" cy="182" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-2.20s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t4"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v0-t5" data-edge-id="t-done-rb" data-from="completed" data-to="rolled_back">
+  <path id="ep-v0-t5" class="edge-track edge-flow" data-path-id="ep-v0-t5" d="M 204 348 L 308 348" marker-end="url(#arrow-v0-purple)"/>
+  <circle class="edge-start" cx="204" cy="348" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t5"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-amber" data-certainty="verified" data-path-id="ep-v0-t6" data-edge-id="t-run-int" data-from="running" data-to="interrupted">
+  <path id="ep-v0-t6" class="edge-track edge-flow" data-path-id="ep-v0-t6" d="M 928 182 L 928 259 Q 928 270 917 270 L 657 270 Q 646 270 646 281 L 646 300" marker-end="url(#arrow-v0-amber)"/>
+  <circle class="edge-start" cx="928" cy="182" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t6"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-red" data-certainty="verified" data-path-id="ep-v0-t7" data-edge-id="t-q-cancel" data-from="queued" data-to="cancelled">
+  <path id="ep-v0-t7" class="edge-track edge-flow" data-path-id="ep-v0-t7" d="M 376 182 L 376 201 Q 376 212 387 212 L 891 212 Q 902 212 902 223 L 902 300" marker-end="url(#arrow-v0-red)"/>
+  <circle class="edge-start" cx="376" cy="182" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-1.10s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t7"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-amber" data-certainty="verified" data-path-id="ep-v0-t8" data-edge-id="t-done-hold" data-from="completed" data-to="hold_capture">
+  <path id="ep-v0-t8" class="edge-track edge-flow" data-path-id="ep-v0-t8" d="M 122 396 L 122 545 Q 122 556 133 556 L 340 556" marker-end="url(#arrow-v0-amber)"/>
+  <circle class="edge-start" cx="122" cy="396" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-1.65s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t8"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-red" data-certainty="verified" data-path-id="ep-v0-t9" data-edge-id="t-run-fail" data-from="running" data-to="failed">
+  <path id="ep-v0-t9" class="edge-track edge-flow" data-path-id="ep-v0-t9" d="M 966 182 L 966 213 Q 966 224 977 224 L 1185 224 Q 1196 224 1196 235 L 1196 300" marker-end="url(#arrow-v0-red)"/>
+  <circle class="edge-start" cx="966" cy="182" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="-2.20s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t9"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-red" data-certainty="verified" data-path-id="ep-v0-t10" data-edge-id="t-prep-fail" data-from="preparing" data-to="failed">
+  <path id="ep-v0-t10" class="edge-track edge-flow" data-path-id="ep-v0-t10" d="M 54 182 L 54 255 Q 54 266 43 266 L 41 266 Q 30 266 30 277 L 30 413 Q 30 424 41 424 L 1185 424 Q 1196 424 1196 413 L 1196 396" marker-end="url(#arrow-v0-red)"/>
+  <circle class="edge-start" cx="54" cy="182" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.60s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-t10"/></animateMotion>
+  </g>
+</g></g>
+      <g class="layer-nodes"><g class="node state-node node-blue shape-card surface-white" data-item-id="state:preparing" data-node-id="preparing" data-state-role="initial" data-shape="card" data-geom-x="32" data-geom-y="94" data-geom-w="164" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="准备中 · preparing（initial）">
+  <defs><clipPath id="clip-v0-s0"><rect x="32" y="94" width="164" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="27.5" y="89.5" width="173" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="32" y="94" width="164" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="32" y="94" width="164" height="4" clip-path="url(#clip-v0-s0)"/>
+  <rect class="card-border" x="32" y="94" width="164" height="88" rx="12" ry="12"/>
+  <circle class="initial-dot" cx="48" cy="115.5" r="4.2"/>
+  <text class="card-title" x="57" y="120">准备中</text>
+  <rect class="role-badge-bg" x="130" y="106" width="56" height="17" rx="8.5"/><text class="role-badge-txt" x="158" y="117.5" text-anchor="middle">Initial</text>
+  <text class="card-code" x="46" y="139">preparing</text>
+  <text class="card-summary" x="46" y="157">工作树前置准备</text>
+</g>
+<g class="node state-node node-blue shape-card surface-white" data-item-id="state:queued" data-node-id="queued" data-state-role="regular" data-shape="card" data-geom-x="300" data-geom-y="94" data-geom-w="152" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="排队等待 · queued（regular）">
+  <defs><clipPath id="clip-v0-s1"><rect x="300" y="94" width="152" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="295.5" y="89.5" width="161" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="300" y="94" width="152" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="300" y="94" width="152" height="4" clip-path="url(#clip-v0-s1)"/>
+  <rect class="card-border" x="300" y="94" width="152" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="314" y="120">排队等待</text>
+  <text class="card-code" x="314" y="139">queued</text>
+  <text class="card-summary" x="314" y="157">按序等待前序完成</text>
+</g>
+<g class="node state-node node-blue shape-card surface-white" data-item-id="state:starting" data-node-id="starting" data-state-role="regular" data-shape="card" data-geom-x="560" data-geom-y="94" data-geom-w="152" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="启动代理 · starting（regular）">
+  <defs><clipPath id="clip-v0-s2"><rect x="560" y="94" width="152" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="555.5" y="89.5" width="161" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="560" y="94" width="152" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="560" y="94" width="152" height="4" clip-path="url(#clip-v0-s2)"/>
+  <rect class="card-border" x="560" y="94" width="152" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="574" y="120">启动代理</text>
+  <text class="card-code" x="574" y="139">starting</text>
+  <text class="card-summary" x="574" y="157">待提交运行态并派发</text>
+</g>
+<g class="node state-node node-blue shape-card surface-white" data-item-id="state:running" data-node-id="running" data-state-role="regular" data-shape="card" data-geom-x="820" data-geom-y="94" data-geom-w="164" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="代理执行中 · running（regular）">
+  <defs><clipPath id="clip-v0-s3"><rect x="820" y="94" width="164" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="815.5" y="89.5" width="173" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="820" y="94" width="164" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="820" y="94" width="164" height="4" clip-path="url(#clip-v0-s3)"/>
+  <rect class="card-border" x="820" y="94" width="164" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="834" y="120">代理执行中</text>
+  <text class="card-code" x="834" y="139">running</text>
+  <text class="card-summary" x="834" y="157">流式产出与工具调用</text>
+</g>
+<g class="node state-node node-amber shape-card surface-white" data-item-id="state:waiting" data-node-id="waiting" data-state-role="regular" data-shape="card" data-geom-x="1116" data-geom-y="94" data-geom-w="164" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="历史待捕获态 · waiting（regular）">
+  <defs><clipPath id="clip-v0-s4"><rect x="1116" y="94" width="164" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="1111.5" y="89.5" width="173" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="1116" y="94" width="164" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="1116" y="94" width="164" height="4" clip-path="url(#clip-v0-s4)"/>
+  <rect class="card-border" x="1116" y="94" width="164" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="1130" y="120">历史待捕获态</text>
+  <text class="card-code" x="1130" y="139">waiting</text>
+  <text class="card-summary" x="1130" y="157">兼容旧版先等后结算</text>
+</g>
+<g class="node state-node node-green shape-double surface-white" data-item-id="state:completed" data-node-id="completed" data-state-role="terminal" data-shape="double" data-geom-x="44" data-geom-y="304" data-geom-w="156" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="已完成 · completed（terminal）">
+  <defs><clipPath id="clip-v0-s5"><rect x="44" y="304" width="156" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="40" y="300" width="164" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="39.5" y="299.5" width="165" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="44" y="304" width="156" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="44" y="304" width="156" height="4" clip-path="url(#clip-v0-s5)"/>
+  <rect class="card-border" x="44" y="304" width="156" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="58" y="330">已完成</text>
+  <rect class="role-badge-bg" x="129" y="316" width="61" height="17" rx="8.5"/><text class="role-badge-txt" x="159.5" y="327.5" text-anchor="middle">Terminal</text>
+  <text class="card-code" x="58" y="349">completed</text>
+  <text class="card-summary" x="58" y="367">代理正常收尾结算</text>
+</g>
+<g class="node state-node node-purple shape-double surface-white" data-item-id="state:rolled_back" data-node-id="rolled_back" data-state-role="terminal" data-shape="double" data-geom-x="312" data-geom-y="304" data-geom-w="156" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="已回滚 · rolled_back（terminal）">
+  <defs><clipPath id="clip-v0-s6"><rect x="312" y="304" width="156" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="308" y="300" width="164" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="307.5" y="299.5" width="165" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="312" y="304" width="156" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="312" y="304" width="156" height="4" clip-path="url(#clip-v0-s6)"/>
+  <rect class="card-border" x="312" y="304" width="156" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="326" y="330">已回滚</text>
+  <rect class="role-badge-bg" x="397" y="316" width="61" height="17" rx="8.5"/><text class="role-badge-txt" x="427.5" y="327.5" text-anchor="middle">Terminal</text>
+  <text class="card-code" x="326" y="349">rolled_back</text>
+  <text class="card-summary" x="326" y="367">对话与检查点回退</text>
+</g>
+<g class="node state-node node-amber shape-double surface-white" data-item-id="state:interrupted" data-node-id="interrupted" data-state-role="terminal" data-shape="double" data-geom-x="568" data-geom-y="304" data-geom-w="156" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="已中断 · interrupted（terminal）">
+  <defs><clipPath id="clip-v0-s7"><rect x="568" y="304" width="156" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="564" y="300" width="164" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="563.5" y="299.5" width="165" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="568" y="304" width="156" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="568" y="304" width="156" height="4" clip-path="url(#clip-v0-s7)"/>
+  <rect class="card-border" x="568" y="304" width="156" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="582" y="330">已中断</text>
+  <rect class="role-badge-bg" x="653" y="316" width="61" height="17" rx="8.5"/><text class="role-badge-txt" x="683.5" y="327.5" text-anchor="middle">Terminal</text>
+  <text class="card-code" x="582" y="349">interrupted</text>
+  <text class="card-summary" x="582" y="367">停止或重启中断</text>
+</g>
+<g class="node state-node node-red shape-double surface-white" data-item-id="state:cancelled" data-node-id="cancelled" data-state-role="terminal" data-shape="double" data-geom-x="824" data-geom-y="304" data-geom-w="156" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="已取消 · cancelled（terminal）">
+  <defs><clipPath id="clip-v0-s8"><rect x="824" y="304" width="156" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="820" y="300" width="164" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="819.5" y="299.5" width="165" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="824" y="304" width="156" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="824" y="304" width="156" height="4" clip-path="url(#clip-v0-s8)"/>
+  <rect class="card-border" x="824" y="304" width="156" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="838" y="330">已取消</text>
+  <rect class="role-badge-bg" x="909" y="316" width="61" height="17" rx="8.5"/><text class="role-badge-txt" x="939.5" y="327.5" text-anchor="middle">Terminal</text>
+  <text class="card-code" x="838" y="349">cancelled</text>
+  <text class="card-summary" x="838" y="367">排队或委派取消</text>
+</g>
+<g class="node state-node node-red shape-double surface-white" data-item-id="state:failed" data-node-id="failed" data-state-role="terminal" data-shape="double" data-geom-x="1116" data-geom-y="304" data-geom-w="160" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="执行失败 · failed（terminal）">
+  <defs><clipPath id="clip-v0-s9"><rect x="1116" y="304" width="160" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="1112" y="300" width="168" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="1111.5" y="299.5" width="169" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="1116" y="304" width="160" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="1116" y="304" width="160" height="4" clip-path="url(#clip-v0-s9)"/>
+  <rect class="card-border" x="1116" y="304" width="160" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="1130" y="330">执行失败</text>
+  <rect class="role-badge-bg" x="1205" y="316" width="61" height="17" rx="8.5"/><text class="role-badge-txt" x="1235.5" y="327.5" text-anchor="middle">Terminal</text>
+  <text class="card-code" x="1130" y="349">failed</text>
+  <text class="card-summary" x="1130" y="367">准备或运行异常</text>
+</g>
+<g class="node state-node node-amber shape-card surface-white" data-item-id="state:hold_capture" data-node-id="hold_capture" data-state-role="observation" data-shape="card" data-geom-x="340" data-geom-y="514" data-geom-w="452" data-geom-h="84" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="读取期捕获待定守卫 · holdRunAwaitingCapture（observation）">
+  <defs><clipPath id="clip-v0-s10"><rect x="340" y="514" width="452" height="84" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="335.5" y="509.5" width="461" height="93" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="340" y="514" width="452" height="84" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="340" y="514" width="452" height="4" clip-path="url(#clip-v0-s10)"/>
+  <rect class="card-border" x="340" y="514" width="452" height="84" rx="12" ry="12"/>
+  <text class="card-title" x="354" y="540">读取期捕获待定守卫</text>
+  <rect class="role-badge-bg" x="704" y="526" width="78" height="17" rx="8.5"/><text class="role-badge-txt" x="743" y="537.5" text-anchor="middle">Observation</text>
+  <text class="card-code" x="354" y="559">holdRunAwaitingCapture</text>
+  <text class="card-summary" x="354" y="577">completed 且 checkpointId 空＋capture 待结算时临时视作 waiting</text>
+</g>
+<g class="node state-node node-purple shape-card surface-white" data-item-id="state:runtime_req_obs" data-node-id="runtime_req_obs" data-state-role="observation" data-shape="card" data-geom-x="822" data-geom-y="514" data-geom-w="458" data-geom-h="84" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="审批/输入独立请求表 · RuntimeRequest / ProjectionStore（observation）">
+  <defs><clipPath id="clip-v0-s11"><rect x="822" y="514" width="458" height="84" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="817.5" y="509.5" width="467" height="93" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="822" y="514" width="458" height="84" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="822" y="514" width="458" height="4" clip-path="url(#clip-v0-s11)"/>
+  <rect class="card-border" x="822" y="514" width="458" height="84" rx="12" ry="12"/>
+  <text class="card-title" x="836" y="540">审批/输入独立请求表</text>
+  <rect class="role-badge-bg" x="1192" y="526" width="78" height="17" rx="8.5"/><text class="role-badge-txt" x="1231" y="537.5" text-anchor="middle">Observation</text>
+  <text class="card-code" x="836" y="559">RuntimeRequest / ProjectionStore</text>
+  <text class="card-summary" x="836" y="577">写请求表不改 Run 态；live 效应答复 / message 派新消息 / not_resumable 拒</text>
+</g></g>
+      <g class="layer-edge-labels"><g class="edge-label-group edge-blue tr-trigger" data-item-id="tr:t-prep-start" data-certainty="verified" data-path-id="ep-v0-t0" data-edge-id="t-prep-start" data-from="preparing" data-to="starting" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="就绪直启">
+  <rect class="edge-pill-focus" x="333.5" y="48.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="336.5" y="51.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="375" y="66.0" text-anchor="middle">就绪直启</text>
+</g>
+<g class="edge-label-group edge-blue tr-trigger" data-item-id="tr:t-q-start" data-certainty="verified" data-path-id="ep-v0-t1" data-edge-id="t-q-start" data-from="queued" data-to="starting" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="出队启动">
+  <rect class="edge-pill-focus" x="464.5" y="124.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="467.5" y="127.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="506" y="142.0" text-anchor="middle">出队启动</text>
+</g>
+<g class="edge-label-group edge-blue tr-trigger" data-item-id="tr:t-start-run" data-certainty="verified" data-path-id="ep-v0-t2" data-edge-id="t-start-run" data-from="starting" data-to="running" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="提交运行态">
+  <rect class="edge-pill-focus" x="718.0" y="124.0" width="96" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="721.0" y="127.0" width="90" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="766" y="142.0" text-anchor="middle">提交运行态</text>
+</g>
+<g class="edge-label-group edge-purple tr-trigger" data-item-id="tr:t-run-steer" data-certainty="verified" data-path-id="ep-v0-t3" data-edge-id="t-run-steer" data-from="running" data-to="running" data-self-loop="1" data-self-loop-side="top" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="插话转向">
+  <rect class="edge-pill-focus" x="860.5" y="23.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="863.5" y="26.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="902" y="41.0" text-anchor="middle">插话转向</text>
+</g>
+<g class="edge-label-group edge-green tr-trigger" data-item-id="tr:t-run-done" data-certainty="verified" data-path-id="ep-v0-t4" data-edge-id="t-run-done" data-from="running" data-to="completed" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="正常结算">
+  <rect class="edge-pill-focus" x="453.5" y="222.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="456.5" y="225.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="495" y="240.0" text-anchor="middle">正常结算</text>
+</g>
+<g class="edge-label-group edge-purple tr-trigger" data-item-id="tr:t-done-rb" data-certainty="verified" data-path-id="ep-v0-t5" data-edge-id="t-done-rb" data-from="completed" data-to="rolled_back" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="联动回滚">
+  <rect class="edge-pill-focus" x="214.5" y="334.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="217.5" y="337.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="256" y="352.0" text-anchor="middle">联动回滚</text>
+</g>
+<g class="edge-label-group edge-amber tr-trigger" data-item-id="tr:t-run-int" data-certainty="verified" data-path-id="ep-v0-t6" data-edge-id="t-run-int" data-from="running" data-to="interrupted" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="停止/失联">
+  <rect class="edge-pill-focus" x="742.0" y="256.0" width="90" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="745.0" y="259.0" width="84" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="787" y="274.0" text-anchor="middle">停止/失联</text>
+</g>
+<g class="edge-label-group edge-red tr-trigger" data-item-id="tr:t-q-cancel" data-certainty="verified" data-path-id="ep-v0-t7" data-edge-id="t-q-cancel" data-from="queued" data-to="cancelled" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="取消排队">
+  <rect class="edge-pill-focus" x="598.5" y="198.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="601.5" y="201.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="640" y="216.0" text-anchor="middle">取消排队</text>
+</g>
+<g class="edge-label-group edge-amber tr-trigger" data-item-id="tr:t-done-hold" data-certainty="verified" data-path-id="ep-v0-t8" data-edge-id="t-done-hold" data-from="completed" data-to="hold_capture" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="检查点未落盘时读取期拦截">
+  <rect class="edge-pill-focus" x="137.0" y="542.0" width="188" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="140.0" y="545.0" width="182" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="231" y="560.0" text-anchor="middle">检查点未落盘时读取期拦截</text>
+</g>
+<g class="edge-label-group edge-red tr-trigger" data-item-id="tr:t-run-fail" data-certainty="verified" data-path-id="ep-v0-t9" data-edge-id="t-run-fail" data-from="running" data-to="failed" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="运行失败">
+  <rect class="edge-pill-focus" x="1040.5" y="210.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="1043.5" y="213.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="1082" y="228.0" text-anchor="middle">运行失败</text>
+</g>
+<g class="edge-label-group edge-red tr-trigger" data-item-id="tr:t-prep-fail" data-certainty="verified" data-path-id="ep-v0-t10" data-edge-id="t-prep-fail" data-from="preparing" data-to="failed" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="准备失败">
+  <rect class="edge-pill-focus" x="598.5" y="410.0" width="83" height="28" rx="14" ry="14"/>
+  <rect class="edge-pill" x="601.5" y="413.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="640" y="428.0" text-anchor="middle">准备失败</text>
+</g></g>
+    </svg>
+  </div>
+</section>
+    </main>
+    <div id="node-popover" class="popover" role="dialog" aria-modal="false" aria-labelledby="pop-title" hidden>
+      <div class="pop-head">
+        <h2 id="pop-title" class="pop-title"></h2>
+        <span id="pop-pin-tag" class="pop-pin-tag" hidden>已固定</span>
+      </div>
+      <div class="pop-pills" id="pop-pills"></div>
+      <p class="pop-body" id="pop-body"></p>
+      <div class="pop-sources" id="pop-sources" hidden></div>
+    </div>
+    <details id="diagram-source-index" open>
+      <summary>状态与转换守卫源码索引</summary>
+      <div class="idx-grid">
+        <article class="idx-item" data-item-id="state:preparing" data-node-id="preparing" data-state-role="initial" data-tone="blue">
+  <h3 class="idx-title">准备中</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">role: initial</span><span class="idx-pill pill-blue" data-tone="blue">preparing</span></div>
+  <p class="idx-desc">启动带工作区策略的新线程时先进入 preparing，准备失败则直接转 failed。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/contracts/src/orchestrationV2.ts#L792-L804" data-source-id="t3code" data-path="packages/contracts/src/orchestrationV2.ts" data-start="792" data-end="804" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/contracts/src/orchestrationV2.ts L792-L804</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:queued" data-node-id="queued" data-state-role="regular" data-tone="blue">
+  <h3 class="idx-title">排队等待</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">queued</span></div>
+  <p class="idx-desc">显式排队的后续请求落库等待，前序 Run 结算或取消后由决策器提拔进入 starting。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/contracts/src/orchestrationV2.ts#L792-L804" data-source-id="t3code" data-path="packages/contracts/src/orchestrationV2.ts" data-start="792" data-end="804" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/contracts/src/orchestrationV2.ts L792-L804</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:starting" data-node-id="starting" data-state-role="regular" data-tone="blue">
+  <h3 class="idx-title">启动代理</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">starting</span></div>
+  <p class="idx-desc">宿主先通过 writeIfRunCurrent 提交 running 状态，再调用底层 session.startTurn 派发代理；崩溃落在两者之间时，running 不能证明代理已收件，重启恢复另结合代理回合记录做判定。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L13638-L13655" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="13638" data-end="13655" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L13638-L13655</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2350-L2354" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2350" data-end="2354" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2350-L2354</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2467-L2475" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2467" data-end="2475" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2467-L2475</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L396-L405" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts" data-start="396" data-end="405" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts L396-L405</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:running" data-node-id="running" data-state-role="regular" data-tone="blue">
+  <h3 class="idx-title">代理执行中</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">running</span></div>
+  <p class="idx-desc">持有活跃 Attempt 与供应商会话，支持插话转向（steer）与中途停止。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/contracts/src/orchestrationV2.ts#L792-L804" data-source-id="t3code" data-path="packages/contracts/src/orchestrationV2.ts" data-start="792" data-end="804" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/contracts/src/orchestrationV2.ts L792-L804</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:waiting" data-node-id="waiting" data-state-role="regular" data-tone="amber">
+  <h3 class="idx-title">历史待捕获态</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">waiting</span></div>
+  <p class="idx-desc">持久化状态 waiting 现仅保留用于兼容历史「先等捕获再结算」遗留运行（CheckpointCaptureService）；现役审批与用户输入请求写入独立 runtimeRequests 表，不驱动 Run 持久化变为 waiting。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L82-L97" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointCaptureService.ts" data-start="82" data-end="97" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointCaptureService.ts L82-L97</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L249-L264" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointCaptureService.ts" data-start="249" data-end="264" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointCaptureService.ts L249-L264</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L2723-L2737" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="2723" data-end="2737" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L2723-L2737</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:completed" data-node-id="completed" data-state-role="terminal" data-tone="green">
+  <h3 class="idx-title">已完成</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">role: terminal</span><span class="idx-pill pill-green" data-tone="green">completed</span></div>
+  <p class="idx-desc">持久化为 completed 后异步捕获隐藏检查点；回滚至目标检查点时保留目标检查点对应的运行，仅将序号（ordinal）严格大于目标的相关终态运行标为 rolled_back。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L862-L870" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="862" data-end="870" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L862-L870</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L6878-L6890" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="6878" data-end="6890" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L6878-L6890</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointRollbackService.ts#L521-L532" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointRollbackService.ts" data-start="521" data-end="532" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointRollbackService.ts L521-L532</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:rolled_back" data-node-id="rolled_back" data-state-role="terminal" data-tone="purple">
+  <h3 class="idx-title">已回滚</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">role: terminal</span><span class="idx-pill pill-purple" data-tone="purple">rolled_back</span></div>
+  <p class="idx-desc">先确认代理侧能回滚对话，再将磁盘工作树恢复至目标检查点并标记此终态。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointRollbackService.ts#L346-L405" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointRollbackService.ts" data-start="346" data-end="405" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointRollbackService.ts L346-L405</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:interrupted" data-node-id="interrupted" data-state-role="terminal" data-tone="amber">
+  <h3 class="idx-title">已中断</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">role: terminal</span><span class="idx-pill pill-amber" data-tone="amber">interrupted</span></div>
+  <p class="idx-desc">用户停止活跃运行或服务重启时已运行代理失联后归入此态，保留已产出上下文。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L199-L250" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts" data-start="199" data-end="250" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts L199-L250</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:cancelled" data-node-id="cancelled" data-state-role="terminal" data-tone="red">
+  <h3 class="idx-title">已取消</h3>
+  <div class="idx-pills"><span class="idx-pill pill-red" data-tone="red">role: terminal</span><span class="idx-pill pill-red" data-tone="red">cancelled</span></div>
+  <p class="idx-desc">未开始执行即取消、或跨机委派父侧取消时落此终态。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/contracts/src/orchestrationV2.ts#L792-L804" data-source-id="t3code" data-path="packages/contracts/src/orchestrationV2.ts" data-start="792" data-end="804" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/contracts/src/orchestrationV2.ts L792-L804</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:failed" data-node-id="failed" data-state-role="terminal" data-tone="red">
+  <h3 class="idx-title">执行失败</h3>
+  <div class="idx-pills"><span class="idx-pill pill-red" data-tone="red">role: terminal</span><span class="idx-pill pill-red" data-tone="red">failed</span></div>
+  <p class="idx-desc">工作区准备失败、密钥不可读停靠或代理不可恢复错误时转入此终态。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/contracts/src/orchestrationV2.ts#L792-L804" data-source-id="t3code" data-path="packages/contracts/src/orchestrationV2.ts" data-start="792" data-end="804" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/contracts/src/orchestrationV2.ts L792-L804</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:hold_capture" data-node-id="hold_capture" data-state-role="observation" data-tone="amber">
+  <h3 class="idx-title">读取期捕获待定守卫</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">role: observation</span><span class="idx-pill pill-amber" data-tone="amber">holdRunAwaitingCapture</span></div>
+  <p class="idx-desc">仅当最近一次已启动的 Run 持久化为 completed（不含 interrupted）、checkpointId 仍为空，且对应 checkpoint.capture 效应尚处 pending/running 时，Orchestrator.holdRunAwaitingCapture 才在读取内存投影供决策时临时将其视作 waiting，不写入数据库二次迁移。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L1989-L2002" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="1989" data-end="2002" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L1989-L2002</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L3694-L3702" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="3694" data-end="3702" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L3694-L3702</span></a></div>
+</article>
+<article class="idx-item" data-item-id="state:runtime_req_obs" data-node-id="runtime_req_obs" data-state-role="observation" data-tone="purple">
+  <h3 class="idx-title">审批/输入独立请求表</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">role: observation</span><span class="idx-pill pill-purple" data-tone="purple">RuntimeRequest / ProjectionStore</span></div>
+  <p class="idx-desc">代理发起审批或输入请求时，由事件入库器写独立 runtimeRequests 表与节点/工具项，不把 Run 持久化改为 waiting；UI 仅据 responseCapability !== &#39;message&#39; 展示 blocking；答复时 live 走进程绑定效应、message 按新消息排队或转向、not_resumable 拒答。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts#L6968-L6985" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts" data-start="6968" data-end="6985" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts L6968-L6985</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderEventIngestor.ts#L620-L628" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderEventIngestor.ts" data-start="620" data-end="628" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderEventIngestor.ts L620-L628</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L1872-L1881" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="1872" data-end="1881" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L1872-L1881</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L2723-L2737" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="2723" data-end="2737" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L2723-L2737</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L3177-L3201" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="3177" data-end="3201" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L3177-L3201</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L12617-L12666" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="12617" data-end="12666" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L12617-L12666</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L12681-L12695" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="12681" data-end="12695" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L12681-L12695</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-prep-start" data-tone="blue">
+  <h3 class="idx-title">就绪直启</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">trigger: workspaceReady</span></div>
+  <p class="idx-desc">触发：workspaceReady</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L13638-L13655" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="13638" data-end="13655" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L13638-L13655</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-q-start" data-tone="blue">
+  <h3 class="idx-title">出队启动</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">guard: 无活跃 Run</span></div>
+  <p class="idx-desc">守卫：无活跃 Run</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L3258-L3265" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="3258" data-end="3265" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L3258-L3265</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L3541-L3550" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="3541" data-end="3550" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L3541-L3550</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-start-run" data-tone="blue">
+  <h3 class="idx-title">提交运行态</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">trigger: writeIfRunCurrent → startTurn</span></div>
+  <p class="idx-desc">触发：writeIfRunCurrent → startTurn</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2350-L2354" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2350" data-end="2354" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2350-L2354</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2436-L2445" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2436" data-end="2445" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2436-L2445</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2467-L2475" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2467" data-end="2475" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2467-L2475</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProviderTurnStartService.ts#L2764-L2773" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProviderTurnStartService.ts" data-start="2764" data-end="2773" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProviderTurnStartService.ts L2764-L2773</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L2371-L2374" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="2371" data-end="2374" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L2371-L2374</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-run-steer" data-tone="purple">
+  <h3 class="idx-title">插话转向</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">trigger: steer</span><span class="idx-pill pill-amber" data-tone="amber">guard: 运行中允许转向</span></div>
+  <p class="idx-desc">触发：steer；守卫：运行中允许转向</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L7132-L7136" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="7132" data-end="7136" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L7132-L7136</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/EffectWorker.ts#L367-L374" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/EffectWorker.ts" data-start="367" data-end="374" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/EffectWorker.ts L367-L374</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-run-done" data-tone="green">
+  <h3 class="idx-title">正常结算</h3>
+  <div class="idx-pills"></div>
+  <p class="idx-desc">正常结算</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L862-L870" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="862" data-end="870" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L862-L870</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L1024-L1033" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="1024" data-end="1033" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L1024-L1033</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-done-rb" data-tone="purple">
+  <h3 class="idx-title">联动回滚</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">guard: ordinal &gt; 目标检查点且代理支持/非共享目录</span></div>
+  <p class="idx-desc">守卫：ordinal &gt; 目标检查点且代理支持/非共享目录</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/ProjectionStore.ts#L6878-L6890" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/ProjectionStore.ts" data-start="6878" data-end="6890" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/ProjectionStore.ts L6878-L6890</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointRollbackService.ts#L521-L532" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointRollbackService.ts" data-start="521" data-end="532" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointRollbackService.ts L521-L532</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-run-int" data-tone="amber">
+  <h3 class="idx-title">停止/失联</h3>
+  <div class="idx-pills"></div>
+  <p class="idx-desc">停止/失联</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L14275-L14283" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="14275" data-end="14283" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L14275-L14283</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L862-L870" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="862" data-end="870" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L862-L870</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-q-cancel" data-tone="red">
+  <h3 class="idx-title">取消排队</h3>
+  <div class="idx-pills"></div>
+  <p class="idx-desc">取消排队</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L1318-L1346" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="1318" data-end="1346" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L1318-L1346</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-done-hold" data-tone="amber">
+  <h3 class="idx-title">检查点未落盘时读取期拦截</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">guard: completed &amp;&amp; !checkpointId &amp;&amp; capture pending/running</span><span class="idx-pill pill-green" data-tone="green">effect: 决策期临时视作 waiting</span></div>
+  <p class="idx-desc">守卫：completed &amp;&amp; !checkpointId &amp;&amp; capture pending/running；效果：决策期临时视作 waiting</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L1989-L2002" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="1989" data-end="2002" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L1989-L2002</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L3694-L3702" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="3694" data-end="3702" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L3694-L3702</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-run-fail" data-tone="red">
+  <h3 class="idx-title">运行失败</h3>
+  <div class="idx-pills"></div>
+  <p class="idx-desc">运行失败</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L862-L870" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="862" data-end="870" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L862-L870</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/RunExecutionService.ts#L997-L1033" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/RunExecutionService.ts" data-start="997" data-end="1033" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/RunExecutionService.ts L997-L1033</span></a></div>
+</article>
+<article class="idx-item" data-item-id="tr:t-prep-fail" data-tone="red">
+  <h3 class="idx-title">准备失败</h3>
+  <div class="idx-pills"></div>
+  <p class="idx-desc">准备失败</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L13516-L13525" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="13516" data-end="13525" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L13516-L13525</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L13668-L13675" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="13668" data-end="13675" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L13668-L13675</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L13745-L13753" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="13745" data-end="13753" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L13745-L13753</span></a></div>
+</article>
+      </div>
+    </details>
+  </div>
+  <script id="lifecycle-meta" type="application/json">{"expectedIndexIds":["state:preparing","state:queued","state:starting","state:running","state:waiting","state:completed","state:rolled_back","state:interrupted","state:cancelled","state:failed","state:hold_capture","state:runtime_req_obs","tr:t-prep-start","tr:t-q-start","tr:t-start-run","tr:t-run-steer","tr:t-run-done","tr:t-done-rb","tr:t-run-int","tr:t-q-cancel","tr:t-done-hold","tr:t-run-fail","tr:t-prep-fail"],"panels":[{"panelId":"view-main","viewId":"main","expectedItems":["state:preparing","state:queued","state:starting","state:running","state:waiting","state:completed","state:rolled_back","state:interrupted","state:cancelled","state:failed","state:hold_capture","state:runtime_req_obs","tr:t-prep-start","tr:t-q-start","tr:t-start-run","tr:t-run-steer","tr:t-run-done","tr:t-done-rb","tr:t-run-int","tr:t-q-cancel","tr:t-done-hold","tr:t-run-fail","tr:t-prep-fail"],"stateRoles":{"state:preparing":"initial","state:queued":"regular","state:starting":"regular","state:running":"regular","state:waiting":"regular","state:completed":"terminal","state:rolled_back":"terminal","state:interrupted":"terminal","state:cancelled":"terminal","state:failed":"terminal","state:hold_capture":"observation","state:runtime_req_obs":"observation"},"selfLoops":[{"edgeId":"t-run-steer","side":"top","from":"running","certainty":"verified"}]}]}</script>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      root.dataset.js = '1';
+      const isStandalone = window.self === window.top;
+      if (isStandalone) root.dataset.standalone = '1';
+
+      const shell = document.querySelector('.diagram-shell');
+      const diagramId = shell.dataset.diagramId;
+      const sourceIndex = document.getElementById('diagram-source-index');
+      sourceIndex.open = location.hash === '#diagram-source-index';
+
+      const heroTitle = document.getElementById('hero-title');
+      const heroSubtitle = document.getElementById('hero-subtitle');
+      const tabBtns = [...document.querySelectorAll('.tab-btn')];
+      const panels = [...document.querySelectorAll('.view-panel')];
+      const stages = [...document.querySelectorAll('.svg-stage')];
+      const svgs = [...document.querySelectorAll('.arch-svg')];
+      const triggers = [...document.querySelectorAll('[data-item-id].state-node, [data-item-id].tr-trigger')];
+      const articles = new Map([...sourceIndex.querySelectorAll('article[data-item-id]')].map(a => [a.dataset.itemId, a]));
+
+      const pop = document.getElementById('node-popover');
+      const popTitle = document.getElementById('pop-title');
+      const popPinTag = document.getElementById('pop-pin-tag');
+      const popPills = document.getElementById('pop-pills');
+      const popBody = document.getElementById('pop-body');
+      const popSources = document.getElementById('pop-sources');
+
+      const btnMotion = document.getElementById('toggle-motion');
+      const btnTheme = document.getElementById('toggle-theme');
+
+      function syncSvgMotion(paused) {
+        for (const svg of svgs) {
+          if (typeof svg.pauseAnimations === 'function') {
+            if (paused) svg.pauseAnimations();
+            else svg.unpauseAnimations();
+          }
+        }
+      }
+      function setMotionPaused(paused) {
+        root.dataset.motion = paused ? 'paused' : 'running';
+        btnMotion.setAttribute('aria-pressed', String(paused));
+        btnMotion.textContent = paused ? '恢复动画' : '暂停动画';
+        syncSvgMotion(paused);
+      }
+      const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (motionMq.matches) setMotionPaused(true);
+      btnMotion.addEventListener('click', () => setMotionPaused(root.dataset.motion !== 'paused'));
+
+      function setTheme(theme) {
+        if (theme === 'system') root.removeAttribute('data-theme');
+        else root.dataset.theme = theme;
+      }
+      btnTheme.addEventListener('click', () => {
+        const cur = root.dataset.theme === 'dark' ? 'dark' : 'light';
+        setTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+
+      const hoverCapable = () => window.matchMedia('(hover: hover)').matches;
+
+      const sm = {
+        mode: 'closed',
+        activeEl: null,
+        hoverTimer: 0,
+        closeTimer: 0,
+        suppressedEl: null,
+      };
+      let trigHover = false;
+      let trigFocus = false;
+      let popHover = false;
+      let popFocusWithin = false;
+
+      function clearAllTimers() {
+        clearTimeout(sm.hoverTimer);
+        clearTimeout(sm.closeTimer);
+        sm.hoverTimer = 0;
+        sm.closeTimer = 0;
+      }
+
+      function clearHighlights() {
+        for (const svg of svgs) {
+          svg.classList.remove('has-focus');
+          for (const el of svg.querySelectorAll('.edge-connected')) el.classList.remove('edge-connected');
+        }
+      }
+
+      function highlightConnectedEdges(el) {
+        clearHighlights();
+        const svg = el.closest('.arch-svg');
+        if (!svg) return;
+        svg.classList.add('has-focus');
+        if (el.classList.contains('state-node')) {
+          const id = el.dataset.nodeId;
+          for (const edge of svg.querySelectorAll('.edge')) {
+            if (edge.dataset.from === id || edge.dataset.to === id) {
+              edge.classList.add('edge-connected');
+              const pid = edge.dataset.pathId;
+              if (pid) svg.querySelector('.edge-label-group[data-path-id="' + pid + '"]')?.classList.add('edge-connected');
+            }
+          }
+        } else if (el.classList.contains('tr-trigger')) {
+          el.classList.add('edge-connected');
+          const pid = el.dataset.pathId;
+          if (pid) svg.querySelector('.edge[data-path-id="' + pid + '"]')?.classList.add('edge-connected');
+        }
+      }
+
+      function positionPopover(el) {
+        const nr = el.getBoundingClientRect();
+        const vw = root.clientWidth || window.innerWidth;
+        const vh = root.clientHeight || window.innerHeight;
+        const pw = pop.offsetWidth || 340;
+        const ph = pop.offsetHeight || 190;
+        let left = nr.left + nr.width / 2 - pw / 2;
+        left = Math.max(12, Math.min(vw - pw - 12, left));
+        let top = nr.bottom + 12;
+        if (top + ph > vh - 12) top = nr.top - ph - 12;
+        top = Math.max(12, Math.min(vh - ph - 12, top));
+        pop.style.left = Math.round(left) + 'px';
+        pop.style.top = Math.round(top) + 'px';
+      }
+
+      function closePopover({ suppress = false, restoreFocus = false } = {}) {
+        clearAllTimers();
+        const prev = sm.activeEl;
+        if (suppress && prev) sm.suppressedEl = prev;
+        else if (!suppress) sm.suppressedEl = null;
+
+        if (prev) {
+          prev.setAttribute('aria-expanded', 'false');
+          prev.classList.remove('is-active');
+        }
+        sm.mode = 'closed';
+        sm.activeEl = null;
+        trigHover = false;
+        trigFocus = false;
+        popHover = false;
+        popFocusWithin = false;
+        pop.hidden = true;
+        popPinTag.hidden = true;
+        clearHighlights();
+
+        if (restoreFocus && prev && typeof prev.focus === 'function') {
+          const stg = prev.closest('.svg-stage');
+          if (stg && typeof prev.scrollIntoView === 'function') {
+            const nr = prev.getBoundingClientRect();
+            const sr = stg.getBoundingClientRect();
+            if (nr.right < sr.left + 8 || nr.left > sr.right - 8) {
+              prev.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+          }
+          prev.focus({ preventScroll: true });
+        }
+      }
+
+      function populateAndShow(el, targetMode) {
+        const art = articles.get(el.dataset.itemId);
+        if (!art) return;
+        clearAllTimers();
+        if (sm.activeEl && sm.activeEl !== el) {
+          sm.activeEl.setAttribute('aria-expanded', 'false');
+          sm.activeEl.classList.remove('is-active');
+        }
+        sm.activeEl = el;
+        sm.mode = targetMode;
+        popPinTag.hidden = targetMode !== 'pinned';
+
+        popTitle.textContent = art.querySelector('.idx-title')?.textContent ?? '';
+        const pillSpans = [...art.querySelectorAll('.idx-pill')].map(sp => {
+          const span = document.createElement('span');
+          span.className = 'pop-pill pill-' + (sp.dataset.tone || 'blue');
+          span.textContent = sp.textContent;
+          return span;
+        });
+        popPills.replaceChildren(...pillSpans);
+        popPills.hidden = pillSpans.length === 0;
+        popBody.textContent = art.querySelector('.idx-desc')?.textContent ?? '';
+
+        const controlledLinks = [...art.querySelectorAll('a.cite, a.ref-link')];
+        const citeTotal = controlledLinks.filter(x => x.classList.contains('cite')).length;
+        let citeSeq = 0;
+        const linkRows = controlledLinks.map(srcLink => {
+          const row = document.createElement('div');
+          row.className = 'pop-source-row';
+          const a = document.createElement('a');
+          a.setAttribute('href', srcLink.getAttribute('href') || '');
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          if (srcLink.classList.contains('cite')) {
+            citeSeq += 1;
+            const locText = (srcLink.textContent || '').trim();
+            a.className = 'cite pop-source-link';
+            a.title = locText;
+            a.setAttribute('aria-label', '查看源码：' + locText);
+            a.textContent = citeTotal > 1 ? ('查看源码 ' + citeSeq + ' ↗') : '查看源码 ↗';
+            const loc = document.createElement('span');
+            loc.className = 'pop-source-loc';
+            loc.textContent = locText;
+            row.append(a, loc);
+          } else {
+            const labelText = (srcLink.textContent || '').trim();
+            a.className = 'ref-link pop-source-link';
+            a.title = srcLink.getAttribute('href') || labelText;
+            a.textContent = labelText;
+            row.append(a);
+          }
+          return row;
+        });
+        popSources.replaceChildren(...linkRows);
+        popSources.hidden = linkRows.length === 0;
+
+        el.setAttribute('aria-expanded', 'true');
+        el.classList.add('is-active');
+        highlightConnectedEdges(el);
+        pop.hidden = false;
+        positionPopover(el);
+      }
+
+      function scheduleClose() {
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+        if (sm.mode !== 'preview' || trigHover || trigFocus || popHover || popFocusWithin) return;
+        sm.closeTimer = setTimeout(() => {
+          sm.closeTimer = 0;
+          const liveFocused = Boolean(sm.activeEl && (document.activeElement === sm.activeEl || pop.contains(document.activeElement)));
+          const liveHovered = Boolean(sm.activeEl && (sm.activeEl.matches(':hover') || pop.matches(':hover')));
+          if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered) {
+            closePopover({ suppress: false });
+          }
+        }, 180);
+      }
+
+      for (const el of triggers) {
+        el.addEventListener('pointerenter', e => {
+          if (e.pointerType === 'touch' || !hoverCapable()) return;
+          if (el === sm.activeEl) {
+            trigHover = true;
+            clearTimeout(sm.closeTimer);
+            sm.closeTimer = 0;
+            return;
+          }
+          if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;
+          if (sm.suppressedEl === el) return;
+          // Clear only pending hoverTimer so swift sweep across another item does not cancel active closeTimer
+          clearTimeout(sm.hoverTimer);
+          sm.hoverTimer = 0;
+          const panel = el.closest('.view-panel');
+          sm.hoverTimer = setTimeout(() => {
+            sm.hoverTimer = 0;
+            if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;
+            if (!panel || !panel.classList.contains('is-active')) return;
+            if (!el.matches(':hover')) return;
+            trigHover = true;
+            populateAndShow(el, 'preview');
+          }, 90);
+        });
+
+        el.addEventListener('pointerleave', e => {
+          if (e.pointerType === 'touch') return;
+          clearTimeout(sm.hoverTimer);
+          sm.hoverTimer = 0;
+          if (sm.suppressedEl === el && document.activeElement !== el) sm.suppressedEl = null;
+          if (sm.activeEl === el) {
+            trigHover = false;
+            scheduleClose();
+          }
+        });
+
+        el.addEventListener('focusin', () => {
+          if (sm.suppressedEl === el) return;
+          if (sm.mode === 'pinned' && sm.activeEl !== el) return;
+          clearAllTimers();
+          trigFocus = true;
+          if (sm.mode === 'pinned' && sm.activeEl === el) {
+            popPinTag.hidden = false;
+            return;
+          }
+          populateAndShow(el, 'preview');
+        });
+
+        el.addEventListener('focusout', () => {
+          if (sm.activeEl === el) trigFocus = false;
+          if (sm.suppressedEl === el) sm.suppressedEl = null;
+          if (sm.activeEl === el) scheduleClose();
+        });
+
+        el.addEventListener('click', e => {
+          e.stopPropagation();
+          clearAllTimers();
+          if (sm.mode === 'pinned' && sm.activeEl === el) {
+            closePopover({ suppress: true });
+          } else {
+            sm.suppressedEl = null;
+            populateAndShow(el, 'pinned');
+          }
+        });
+
+        el.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            clearAllTimers();
+            if (sm.mode === 'pinned' && sm.activeEl === el) {
+              closePopover({ suppress: true });
+            } else {
+              sm.suppressedEl = null;
+              trigFocus = true;
+              populateAndShow(el, 'pinned');
+            }
+          } else if (e.key === 'Tab' && !e.shiftKey && sm.activeEl === el && !pop.hidden) {
+            const firstLink = pop.querySelector('a.pop-source-link');
+            if (firstLink) {
+              e.preventDefault();
+              firstLink.focus();
+            }
+          }
+        });
+      }
+
+      pop.addEventListener('pointerenter', () => {
+        popHover = true;
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+      });
+      pop.addEventListener('pointerleave', () => {
+        popHover = false;
+        scheduleClose();
+      });
+      pop.addEventListener('focusin', () => {
+        popFocusWithin = true;
+        clearTimeout(sm.closeTimer);
+        sm.closeTimer = 0;
+      });
+      pop.addEventListener('focusout', e => {
+        popFocusWithin = pop.contains(e.relatedTarget);
+        if (!popFocusWithin) scheduleClose();
+      });
+      pop.addEventListener('keydown', e => {
+        if (e.key === 'Tab' && sm.activeEl) {
+          const links = [...pop.querySelectorAll('a.pop-source-link')];
+          if (!links.length) return;
+          if (e.shiftKey && document.activeElement === links[0]) {
+            e.preventDefault();
+            sm.activeEl.focus();
+          } else if (!e.shiftKey && document.activeElement === links[links.length - 1]) {
+            e.preventDefault();
+            const activePanel = sm.activeEl.closest('.view-panel');
+            const panelTriggers = activePanel
+              ? [...activePanel.querySelectorAll('[data-item-id].state-node, [data-item-id].tr-trigger')]
+              : triggers;
+            const nextEl = panelTriggers[panelTriggers.indexOf(sm.activeEl) + 1] ?? sourceIndex.querySelector('summary');
+            closePopover({ suppress: false });
+            if (nextEl) nextEl.focus();
+          }
+        }
+      });
+
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && sm.activeEl) {
+          e.preventDefault();
+          closePopover({ suppress: true, restoreFocus: true });
+        }
+      });
+      document.addEventListener('pointerdown', e => {
+        if (sm.activeEl && !e.target.closest('[data-item-id].state-node, [data-item-id].tr-trigger, #node-popover')) {
+          closePopover({ suppress: false });
+        }
+      });
+      window.addEventListener('resize', () => { if (sm.activeEl && !pop.hidden) positionPopover(sm.activeEl); });
+      window.addEventListener('scroll', () => { if (sm.activeEl && !pop.hidden) positionPopover(sm.activeEl); }, { passive: true });
+      for (const stage of stages) {
+        stage.addEventListener('scroll', () => {
+          if (!sm.activeEl || pop.hidden) return;
+          if (sm.activeEl.closest('.svg-stage') === stage) {
+            const nr = sm.activeEl.getBoundingClientRect();
+            const sr = stage.getBoundingClientRect();
+            if (sm.mode === 'preview' && !popFocusWithin && (nr.right < sr.left + 8 || nr.left > sr.right - 8)) {
+              closePopover({ suppress: false });
+              return;
+            }
+          }
+          positionPopover(sm.activeEl);
+        }, { passive: true });
+      }
+
+      const layoutMode = shell.dataset.layoutMode === 'responsive' ? 'responsive' : 'tabs';
+      const isResponsive = layoutMode === 'responsive';
+
+      function syncStageScrollState() {
+        for (const p of panels) {
+          const stage = p.querySelector('.svg-stage');
+          if (!stage) continue;
+          if (!p.classList.contains('is-active')) {
+            delete p.dataset.scrollable;
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+            continue;
+          }
+          const scrollable = stage.scrollWidth > stage.clientWidth + 1;
+          if (scrollable) {
+            p.dataset.scrollable = '1';
+            stage.setAttribute('tabindex', '0');
+            stage.setAttribute('role', 'region');
+            stage.setAttribute('aria-label', '可左右滚动查看状态链画布');
+          } else {
+            p.dataset.scrollable = '0';
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+          }
+        }
+      }
+
+      let lastReportedHeight = 0;
+      let heightRafId = 0;
+      function measureNaturalHeight() {
+        const prevOverflow = root.style.overflow;
+        root.style.overflow = 'hidden';
+        let h = 0;
+        try {
+          syncStageScrollState();
+          h = Math.ceil(shell.getBoundingClientRect().height);
+        } finally {
+          root.style.overflow = prevOverflow;
+          syncStageScrollState();
+        }
+        return h;
+      }
+      function reportHeightNow() {
+        heightRafId = 0;
+        if (isStandalone) return;
+        const h = measureNaturalHeight();
+        if (h > 0 && Math.abs(h - lastReportedHeight) >= 1) {
+          lastReportedHeight = h;
+          window.parent.postMessage({ type: 'rpr-diagram-resize', diagramId, height: h }, '*');
+        }
+      }
+      function scheduleReportHeight() {
+        if (isStandalone) return;
+        if (heightRafId) return;
+        heightRafId = requestAnimationFrame(reportHeightNow);
+      }
+
+      function switchView(targetPanelId) {
+        if (isResponsive) return;
+        closePopover({ suppress: false });
+        for (const btn of tabBtns) {
+          const sel = btn.getAttribute('aria-controls') === targetPanelId;
+          btn.classList.toggle('is-selected', sel);
+          btn.setAttribute('aria-selected', String(sel));
+          if (sel) {
+            if (btn.dataset.viewTitle) heroTitle.textContent = btn.dataset.viewTitle;
+            if (btn.dataset.viewSubtitle) heroSubtitle.textContent = btn.dataset.viewSubtitle;
+          }
+        }
+        for (const p of panels) {
+          p.classList.toggle('is-active', p.id === targetPanelId);
+          if (p.id === targetPanelId) {
+            const st = p.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+          }
+        }
+        syncStageScrollState();
+        scheduleReportHeight();
+      }
+
+      if (isResponsive) {
+        const responsiveEntries = panels
+          .map(p => ({ panel: p, minWidth: Number(p.dataset.layoutMinWidth || '0') }))
+          .sort((a, b) => a.minWidth - b.minWidth)
+          .map(e => ({ ...e, mq: e.minWidth > 0 ? window.matchMedia('(min-width: ' + e.minWidth + 'px)') : null }));
+
+        const applyResponsiveLayout = () => {
+          let chosen = responsiveEntries[0]?.panel || null;
+          for (let i = responsiveEntries.length - 1; i >= 0; i -= 1) {
+            const entry = responsiveEntries[i];
+            if (entry.minWidth === 0 || (entry.mq && entry.mq.matches)) {
+              chosen = entry.panel;
+              break;
+            }
+          }
+          if (!chosen) return;
+          let changed = false;
+          for (const p of panels) {
+            const active = p === chosen;
+            if (p.classList.contains('is-active') !== active) changed = true;
+            p.classList.toggle('is-active', active);
+          }
+          if (changed) {
+            closePopover({ suppress: false });
+            const st = chosen.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+            syncSvgMotion(root.dataset.motion === 'paused');
+          }
+          syncStageScrollState();
+          scheduleReportHeight();
+        };
+        for (const entry of responsiveEntries) {
+          if (entry.mq) entry.mq.addEventListener('change', applyResponsiveLayout);
+        }
+        window.addEventListener('resize', applyResponsiveLayout);
+        applyResponsiveLayout();
+      } else {
+        for (const btn of tabBtns) {
+          btn.addEventListener('click', () => switchView(btn.getAttribute('aria-controls')));
+        }
+      }
+
+      function resolvePanelByHash(rawHash) {
+        if (!rawHash || rawHash === '#' || rawHash === '#diagram-source-index') return null;
+        let decoded = rawHash.slice(1);
+        try { decoded = decodeURIComponent(decoded); } catch {}
+        const byId = panels.find(p => p.id === decoded);
+        if (byId) return byId.id;
+        const byView = panels.find(p => p.dataset.viewPanel === decoded);
+        if (byView) return byView.id;
+        if (decoded.startsWith('view-')) {
+          const stripped = decoded.slice(5);
+          const byStripped = panels.find(p => p.dataset.viewPanel === stripped);
+          if (byStripped) return byStripped.id;
+        }
+        return null;
+      }
+
+      function applyLocationHash() {
+        if (location.hash === '#diagram-source-index') {
+          sourceIndex.open = true;
+          syncStageScrollState();
+          scheduleReportHeight();
+          return;
+        }
+        if (isResponsive) return;
+        const targetPanelId = resolvePanelByHash(location.hash);
+        if (targetPanelId) switchView(targetPanelId);
+      }
+      window.addEventListener('hashchange', applyLocationHash);
+      sourceIndex.addEventListener('toggle', () => { syncStageScrollState(); scheduleReportHeight(); });
+      window.addEventListener('resize', () => { syncStageScrollState(); scheduleReportHeight(); });
+
+      applyLocationHash();
+      syncStageScrollState();
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => { syncStageScrollState(); scheduleReportHeight(); }).observe(shell);
+      }
+
+      if (!isStandalone) {
+        window.addEventListener('message', event => {
+          if (event.source !== window.parent) return;
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'rpr-theme-change' && (msg.theme === 'light' || msg.theme === 'dark' || msg.theme === 'system')) {
+            setTheme(msg.theme);
+          } else if (msg.type === 'rpr-view-change' && (msg.view === 'read' || msg.view === 'audit')) {
+            root.dataset.view = msg.view;
+          }
+        });
+        window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => { syncStageScrollState(); scheduleReportHeight(); }).catch(() => {});
+        }
+        reportHeightNow();
+      }
+    })();
+  </script>
+</body>
+</html>

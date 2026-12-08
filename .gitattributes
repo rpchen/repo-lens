@@ -1,0 +1,12 @@
+# Enforce LF line endings across all platforms so cross-platform skillIdentity hashes never drift.
+* text=auto eol=lf
+
+# Explicitly treat binary assets as binary.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.woff2 binary

@@ -1,0 +1,1698 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>多端接入与宿主默认执行主链（含 OpenCode 外连分支）</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --canvas-bg: light-dark(#f7f9fc, #0b1120);
+      --canvas-dot: light-dark(#cbd5e1, #1e293b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --ink-subtle: light-dark(#64748b, #94a3b8);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-elevated: light-dark(#ffffff, #15223b);
+      --border: light-dark(#e2e8f0, #253451);
+      --tab-track: light-dark(#e9eef5, #142038);
+      --tab-active-bg: light-dark(#ffffff, #1e2f50);
+      --tab-active-ink: light-dark(#1d4ed8, #93c5fd);
+
+      --blue-accent: light-dark(#2563eb, #60a5fa);
+      --blue-border: light-dark(#93c5fd, #1e40af);
+      --blue-tint: light-dark(#eff6ff, #0f1d38);
+      --blue-code: light-dark(#1d4ed8, #93c5fd);
+      --blue-pill-bg: light-dark(#eff6ff, #14264a);
+      --blue-pill-border: light-dark(#bfdbfe, #1d4ed8);
+      --blue-pill-ink: light-dark(#1d4ed8, #bfdbfe);
+      --blue-zone-bg: light-dark(rgba(239, 246, 255, 0.58), rgba(30, 58, 138, 0.16));
+      --blue-zone-border: light-dark(#93c5fd, #2563eb);
+
+      --amber-accent: light-dark(#d97706, #fbbf24);
+      --amber-border: light-dark(#fcd34d, #92400e);
+      --amber-tint: light-dark(#fffbeb, #241908);
+      --amber-code: light-dark(#b45309, #fcd34d);
+      --amber-pill-bg: light-dark(#fffbeb, #2b1d07);
+      --amber-pill-border: light-dark(#fde68a, #b45309);
+      --amber-pill-ink: light-dark(#b45309, #fde68a);
+      --amber-zone-bg: light-dark(rgba(255, 251, 235, 0.62), rgba(120, 53, 15, 0.16));
+      --amber-zone-border: light-dark(#f59e0b, #b45309);
+
+      --purple-accent: light-dark(#7c3aed, #a78bfa);
+      --purple-border: light-dark(#c4b5fd, #5b21b6);
+      --purple-tint: light-dark(#f5f3ff, #1c1233);
+      --purple-code: light-dark(#6d28d9, #c4b5fd);
+      --purple-pill-bg: light-dark(#f5f3ff, #231642);
+      --purple-pill-border: light-dark(#ddd6fe, #6d28d9);
+      --purple-pill-ink: light-dark(#6d28d9, #ddd6fe);
+      --purple-zone-bg: light-dark(rgba(245, 243, 255, 0.62), rgba(76, 29, 149, 0.18));
+      --purple-zone-border: light-dark(#c4b5fd, #7c3aed);
+
+      --green-accent: light-dark(#059669, #34d399);
+      --green-border: light-dark(#6ee7b7, #065f46);
+      --green-tint: light-dark(#ecfdf5, #08231b);
+      --green-code: light-dark(#047857, #6ee7b7);
+      --green-pill-bg: light-dark(#ecfdf5, #092b21);
+      --green-pill-border: light-dark(#a7f3d0, #059669);
+      --green-pill-ink: light-dark(#047857, #a7f3d0);
+      --green-zone-bg: light-dark(rgba(236, 253, 245, 0.62), rgba(6, 78, 59, 0.17));
+      --green-zone-border: light-dark(#6ee7b7, #059669);
+
+      --red-accent: light-dark(#e11d48, #fb7185);
+      --red-border: light-dark(#fda4af, #9f1239);
+      --red-tint: light-dark(#fff1f2, #2b0d17);
+      --red-code: light-dark(#be123c, #fda4af);
+      --red-pill-bg: light-dark(#fff1f2, #330f1b);
+      --red-pill-border: light-dark(#fecdd3, #be123c);
+      --red-pill-ink: light-dark(#be123c, #fecdd3);
+      --red-zone-bg: light-dark(rgba(255, 241, 242, 0.62), rgba(136, 19, 55, 0.16));
+      --red-zone-border: light-dark(#fda4af, #e11d48);
+
+      --slate-pill-bg: light-dark(#ffffff, #162238);
+      --slate-pill-border: light-dark(#cbd5e1, #334155);
+      --slate-pill-ink: light-dark(#475569, #cbd5e1);
+      --slate-zone-bg: light-dark(rgba(255, 255, 255, 0.66), rgba(15, 23, 42, 0.48));
+      --slate-zone-border: light-dark(#94a3b8, #475569);
+
+      --unverified-stroke: light-dark(#64748b, #94a3b8);
+      --unverified-pill-bg: light-dark(#f8fafc, #1e293b);
+      --unverified-pill-border: light-dark(#94a3b8, #64748b);
+      --unverified-pill-ink: light-dark(#334155, #e2e8f0);
+    }
+
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .diagram-shell {
+      position: relative;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 20px 22px;
+    }
+
+    .corner-controls {
+      display: none;
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      gap: 6px;
+      align-items: center;
+      z-index: 10;
+    }
+    html[data-js="1"] .corner-controls { display: inline-flex; }
+    .micro-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-subtle);
+      font: 500 12px/1 var(--font-sans);
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+    }
+    .micro-btn:hover { color: var(--ink); border-color: var(--blue-border); }
+    .micro-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+    .standalone-only { display: none; }
+    html[data-standalone="1"] .standalone-only { display: inline-flex; }
+
+    .diagram-head {
+      text-align: center;
+      margin-bottom: 16px;
+      padding: 0 110px;
+    }
+    .diagram-head h1 {
+      margin: 0 0 6px;
+      font-size: clamp(22px, 2.7vw, 31px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      color: var(--ink);
+    }
+    .subtitle {
+      margin: 0 auto;
+      max-width: 760px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+
+    .tabs {
+      display: none;
+      margin: 14px auto 0;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--tab-track);
+      border: 1px solid var(--border);
+      gap: 4px;
+      align-items: center;
+      justify-content: center;
+      width: fit-content;
+    }
+    html[data-js="1"] .tabs { display: inline-flex; }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font: 600 13px/1 var(--font-sans);
+      padding: 8px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    }
+    .tab-btn:hover { color: var(--ink); }
+    .tab-btn.is-selected {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-ink);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+    .tab-btn:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; }
+
+    .view-panel { display: block; margin-top: 10px; container-type: inline-size; }
+    .nojs-view-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      margin: 18px 0 8px;
+      text-align: center;
+    }
+    html[data-js="1"] .nojs-view-title { display: none; }
+    html[data-js="1"] .view-panel { display: none; }
+    html[data-js="1"] .view-panel.is-active { display: block; }
+
+
+    .stage-scroll-hint {
+      display: none;
+      margin: 0 0 8px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      color: var(--ink-muted);
+      font: 600 12px/1.35 var(--font-sans);
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    html[data-js="1"] .view-panel[data-scrollable="1"] .stage-scroll-hint { display: flex; }
+    @container (max-width: 963px) {
+      html:not([data-js="1"]) #view-local-main .stage-scroll-hint { display: flex; }
+    }
+    @container (max-width: 906px) {
+      html:not([data-js="1"]) #view-t3-connect .stage-scroll-hint { display: flex; }
+    }
+    @container (max-width: 934px) {
+      html:not([data-js="1"]) #view-peer-workflow .stage-scroll-hint { display: flex; }
+    }
+
+    .svg-stage { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .svg-stage:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 8px; }
+    .arch-svg {
+      display: block;
+      width: 100%;
+      min-width: var(--svg-min-w, 0px);
+      height: auto;
+      user-select: none;
+    }
+
+    .zone-box { stroke-width: 1.3; stroke-dasharray: 5 4; }
+    .zone-pill { stroke-width: 1; }
+    .zone-label { font: 600 11.5px/1 var(--font-sans); letter-spacing: 0.01em; }
+
+    .zone-blue .zone-box { fill: var(--blue-zone-bg); stroke: var(--blue-zone-border); }
+    .zone-blue .zone-pill { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .zone-blue .zone-label { fill: var(--blue-pill-ink); }
+
+    .zone-slate .zone-box { fill: var(--slate-zone-bg); stroke: var(--slate-zone-border); }
+    .zone-slate .zone-pill { fill: var(--slate-pill-bg); stroke: var(--slate-pill-border); }
+    .zone-slate .zone-label { fill: var(--slate-pill-ink); }
+
+    .zone-amber .zone-box { fill: var(--amber-zone-bg); stroke: var(--amber-zone-border); }
+    .zone-amber .zone-pill { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .zone-amber .zone-label { fill: var(--amber-pill-ink); }
+
+    .zone-purple .zone-box { fill: var(--purple-zone-bg); stroke: var(--purple-zone-border); }
+    .zone-purple .zone-pill { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .zone-purple .zone-label { fill: var(--purple-pill-ink); }
+
+    .zone-green .zone-box { fill: var(--green-zone-bg); stroke: var(--green-zone-border); }
+    .zone-green .zone-pill { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .zone-green .zone-label { fill: var(--green-pill-ink); }
+
+    .zone-red .zone-box { fill: var(--red-zone-bg); stroke: var(--red-zone-border); }
+    .zone-red .zone-pill { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .zone-red .zone-label { fill: var(--red-pill-ink); }
+
+    .node { cursor: help; outline: none; transition: opacity 150ms ease; }
+    .node-focus-ring { fill: none; stroke-width: 2; opacity: 0; transition: opacity 140ms ease; }
+    .node-double-ring { fill: none; stroke-width: 1.5; opacity: 0.72; }
+    .node:hover .node-focus-ring,
+    .node:focus-visible .node-focus-ring,
+    .node.is-active .node-focus-ring { opacity: 1; }
+
+    .card-bg { fill: var(--surface); }
+    .card-border { fill: none; stroke-width: 1.2; }
+    .shape-double .card-border { stroke-width: 1.85; }
+    .card-title { font: 700 14.5px/1 var(--font-sans); fill: var(--ink); }
+    .card-code { font: 600 11.5px/1 var(--font-mono); }
+    .card-summary { font: 400 11.5px/1 var(--font-sans); fill: var(--ink-muted); }
+
+    .diamond-bg { stroke-width: 2; }
+    .diamond-title { font: 700 13px/1 var(--font-sans); fill: var(--ink); }
+    .diamond-code { font: 600 11px/1 var(--font-mono); }
+
+    .node-blue .card-bar { fill: var(--blue-accent); }
+    .node-blue .card-border, .node-blue .node-double-ring, .node-blue .node-focus-ring { stroke: var(--blue-border); }
+    .node-blue.shape-double .card-border, .node-blue.shape-double .node-double-ring, .node-blue.is-active .node-focus-ring, .node-blue:focus-visible .node-focus-ring { stroke: var(--blue-accent); }
+    .node-blue.surface-tint .card-bg, .node-blue .diamond-bg { fill: var(--blue-tint); }
+    .node-blue .diamond-bg { stroke: var(--blue-accent); }
+    .node-blue .card-code, .node-blue .diamond-code { fill: var(--blue-code); }
+
+    .node-amber .card-bar { fill: var(--amber-accent); }
+    .node-amber .card-border, .node-amber .node-double-ring, .node-amber .node-focus-ring { stroke: var(--amber-border); }
+    .node-amber.shape-double .card-border, .node-amber.shape-double .node-double-ring, .node-amber.is-active .node-focus-ring, .node-amber:focus-visible .node-focus-ring { stroke: var(--amber-accent); }
+    .node-amber.surface-tint .card-bg, .node-amber .diamond-bg { fill: var(--amber-tint); }
+    .node-amber .diamond-bg { stroke: var(--amber-accent); }
+    .node-amber .card-code, .node-amber .diamond-code { fill: var(--amber-code); }
+
+    .node-purple .card-bar { fill: var(--purple-accent); }
+    .node-purple .card-border, .node-purple .node-double-ring, .node-purple .node-focus-ring { stroke: var(--purple-border); }
+    .node-purple.shape-double .card-border, .node-purple.shape-double .node-double-ring, .node-purple.is-active .node-focus-ring, .node-purple:focus-visible .node-focus-ring { stroke: var(--purple-accent); }
+    .node-purple.surface-tint .card-bg, .node-purple .diamond-bg { fill: var(--purple-tint); }
+    .node-purple .diamond-bg { stroke: var(--purple-accent); }
+    .node-purple .card-code, .node-purple .diamond-code { fill: var(--purple-code); }
+
+    .node-green .card-bar { fill: var(--green-accent); }
+    .node-green .card-border, .node-green .node-double-ring, .node-green .node-focus-ring { stroke: var(--green-border); }
+    .node-green.shape-double .card-border, .node-green.shape-double .node-double-ring, .node-green.is-active .node-focus-ring, .node-green:focus-visible .node-focus-ring { stroke: var(--green-accent); }
+    .node-green.surface-tint .card-bg, .node-green .diamond-bg { fill: var(--green-tint); }
+    .node-green .diamond-bg { stroke: var(--green-accent); }
+    .node-green .card-code, .node-green .diamond-code { fill: var(--green-code); }
+
+    .node-red .card-bar { fill: var(--red-accent); }
+    .node-red .card-border, .node-red .node-double-ring, .node-red .node-focus-ring { stroke: var(--red-border); }
+    .node-red.shape-double .card-border, .node-red.shape-double .node-double-ring, .node-red.is-active .node-focus-ring, .node-red:focus-visible .node-focus-ring { stroke: var(--red-accent); }
+    .node-red.surface-tint .card-bg, .node-red .diamond-bg { fill: var(--red-tint); }
+    .node-red .diamond-bg { stroke: var(--red-accent); }
+    .node-red .card-code, .node-red .diamond-code { fill: var(--red-code); }
+
+    .edge { transition: opacity 160ms ease; }
+    .edge-label-group { transition: opacity 160ms ease; }
+    .edge-track {
+      fill: none;
+      stroke-width: 1.75;
+      stroke-dasharray: 6 4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      animation: edgeDashFlow 1.15s linear infinite;
+    }
+    .edge-pill { stroke-width: 1; }
+    .edge-pill-text { font: 600 11px/1 var(--font-sans); }
+    .particle-halo { opacity: 0.28; }
+    .particle-core { stroke: var(--surface); stroke-width: 1.1; }
+
+    .marker-blue { fill: var(--blue-accent); }
+    .edge-blue .edge-track { stroke: var(--blue-accent); }
+    .edge-blue .edge-start, .edge-blue .particle-halo, .edge-blue .particle-core { fill: var(--blue-accent); }
+    .edge-blue .edge-pill { fill: var(--blue-pill-bg); stroke: var(--blue-pill-border); }
+    .edge-blue .edge-pill-text { fill: var(--blue-pill-ink); }
+
+    .marker-amber { fill: var(--amber-accent); }
+    .edge-amber .edge-track { stroke: var(--amber-accent); }
+    .edge-amber .edge-start, .edge-amber .particle-halo, .edge-amber .particle-core { fill: var(--amber-accent); }
+    .edge-amber .edge-pill { fill: var(--amber-pill-bg); stroke: var(--amber-pill-border); }
+    .edge-amber .edge-pill-text { fill: var(--amber-pill-ink); }
+
+    .marker-purple { fill: var(--purple-accent); }
+    .edge-purple .edge-track { stroke: var(--purple-accent); }
+    .edge-purple .edge-start, .edge-purple .particle-halo, .edge-purple .particle-core { fill: var(--purple-accent); }
+    .edge-purple .edge-pill { fill: var(--purple-pill-bg); stroke: var(--purple-pill-border); }
+    .edge-purple .edge-pill-text { fill: var(--purple-pill-ink); }
+
+    .marker-green { fill: var(--green-accent); }
+    .edge-green .edge-track { stroke: var(--green-accent); }
+    .edge-green .edge-start, .edge-green .particle-halo, .edge-green .particle-core { fill: var(--green-accent); }
+    .edge-green .edge-pill { fill: var(--green-pill-bg); stroke: var(--green-pill-border); }
+    .edge-green .edge-pill-text { fill: var(--green-pill-ink); }
+
+    .marker-red { fill: var(--red-accent); }
+    .edge-red .edge-track { stroke: var(--red-accent); }
+    .edge-red .edge-start, .edge-red .particle-halo, .edge-red .particle-core { fill: var(--red-accent); }
+    .edge-red .edge-pill { fill: var(--red-pill-bg); stroke: var(--red-pill-border); }
+    .edge-red .edge-pill-text { fill: var(--red-pill-ink); }
+
+    .edge-unverified .edge-track {
+      animation: none;
+      stroke: var(--unverified-stroke);
+      stroke-dasharray: 2 5;
+      stroke-width: 1.5;
+    }
+    .edge-label-group.edge-unverified .edge-pill {
+      fill: var(--unverified-pill-bg);
+      stroke: var(--unverified-pill-border);
+      stroke-dasharray: 3 2;
+    }
+    .edge-label-group.edge-unverified .edge-pill-text {
+      fill: var(--unverified-pill-ink);
+    }
+
+    .arch-svg.has-focus .edge:not(.edge-connected):not(.edge-unverified),
+    .arch-svg.has-focus .edge-label-group:not(.edge-connected):not(.edge-unverified) { opacity: 0.34; }
+    .arch-svg.has-focus .edge.edge-connected:not(.edge-unverified) .edge-track { stroke-width: 2.35; }
+
+    @keyframes edgeDashFlow {
+      from { stroke-dashoffset: 20; }
+      to { stroke-dashoffset: 0; }
+    }
+    html[data-motion="paused"] .edge-flow { animation-play-state: paused; }
+    @media (prefers-reduced-motion: reduce) {
+      .edge-flow { animation: none !important; }
+      .edge-particle { display: none; }
+    }
+
+    .popover {
+      position: fixed;
+      z-index: 60;
+      width: min(356px, calc(100% - 24px));
+      max-height: min(440px, calc(100vh - 24px));
+      overflow-y: auto;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px 17px 14px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 3px 10px rgba(15, 23, 42, 0.06);
+      color: var(--ink);
+    }
+    .popover[hidden] { display: none; }
+    .pop-title {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+    .pop-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 0 0 10px;
+    }
+    .pop-pills[hidden] { display: none; }
+    .pop-pill {
+      display: inline-block;
+      font: 600 11.5px/1.25 var(--font-mono);
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      word-break: break-word;
+    }
+    .pop-pill.pill-blue { background: var(--blue-pill-bg); border-color: var(--blue-pill-border); color: var(--blue-pill-ink); }
+    .pop-pill.pill-amber { background: var(--amber-pill-bg); border-color: var(--amber-pill-border); color: var(--amber-pill-ink); }
+    .pop-pill.pill-purple { background: var(--purple-pill-bg); border-color: var(--purple-pill-border); color: var(--purple-pill-ink); }
+    .pop-pill.pill-green { background: var(--green-pill-bg); border-color: var(--green-pill-border); color: var(--green-pill-ink); }
+    .pop-pill.pill-red { background: var(--red-pill-bg); border-color: var(--red-pill-border); color: var(--red-pill-ink); }
+    .pop-body {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 1.62;
+      color: var(--ink-muted);
+    }
+    .pop-sources {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+    }
+    .pop-sources[hidden] { display: none; }
+    .pop-source-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 8px;
+    }
+    .pop-source-link {
+      font: 600 12.5px/1.3 var(--font-sans);
+      color: var(--blue-accent);
+      text-decoration: none;
+    }
+    .pop-source-link:hover { text-decoration: underline; }
+    .pop-source-link:focus-visible { outline: 2px solid var(--blue-accent); outline-offset: 2px; border-radius: 3px; }
+    .pop-source-loc {
+      display: none;
+      font: 400 11px/1.35 var(--font-mono);
+      color: var(--ink-subtle);
+      overflow-wrap: anywhere;
+    }
+    html[data-view="audit"] .pop-sources {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    html[data-view="audit"] .pop-source-loc { display: inline; }
+
+    #diagram-source-index {
+      margin-top: 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 90%, transparent);
+      padding: 10px 14px;
+    }
+    #diagram-source-index > summary {
+      cursor: pointer;
+      font: 600 12.5px/1.4 var(--font-sans);
+      color: var(--ink-muted);
+      list-style-position: inside;
+    }
+    html[data-view="audit"] #diagram-source-index > summary {
+      color: var(--amber-code);
+      outline: 2px solid var(--amber-accent);
+      outline-offset: 4px;
+      border-radius: 6px;
+    }
+    .idx-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px;
+    }
+    .idx-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 10px 12px;
+    }
+    .idx-title { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
+    .idx-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .idx-pill {
+      font: 600 11px/1.2 var(--font-mono);
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      color: var(--ink-muted);
+    }
+    .idx-desc { margin: 0 0 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink-muted); }
+    .idx-cites { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+    .idx-cites a.cite, .idx-cites a.ref-link {
+      color: var(--blue-accent);
+      text-decoration: none;
+      font-family: var(--font-mono);
+      overflow-wrap: anywhere;
+    }
+    .idx-cites a.ref-link { font-family: var(--font-sans); }
+    .idx-cites a.cite:hover, .idx-cites a.ref-link:hover { text-decoration: underline; }
+
+    @media (max-width: 680px) {
+      .diagram-head { padding: 0; }
+      .corner-controls { position: static; justify-content: center; margin-bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="diagram-shell" data-diagram-id="f1-overview-flow" data-geometry-contract="1" data-layout-mode="tabs" data-expected-views="3" data-citation-mode="v3-strict">
+    <div class="corner-controls js-only">
+      <button type="button" id="toggle-motion" class="micro-btn" aria-pressed="false">暂停动画</button>
+      <button type="button" id="toggle-theme" class="micro-btn standalone-only">切换明暗</button>
+    </div>
+    <header class="diagram-head">
+      <h1 id="hero-title">多端接入与宿主默认执行主链（含 OpenCode 外连分支）</h1>
+      <p id="hero-subtitle" class="subtitle">日常对话先落单事务再由后台泳道驱动本机代理，默认执行边界留在单一宿主 OS 用户内</p>
+      <div class="tabs js-only" role="tablist" aria-label="流程视角切换"><button type="button" class="tab-btn is-selected" role="tab" id="tab-v0" aria-selected="true" aria-controls="view-local-main" data-view-target="local-main" data-view-title="多端接入与宿主默认执行主链（含 OpenCode 外连分支）" data-view-subtitle="日常对话先落单事务再由后台泳道驱动本机代理，默认执行边界留在单一宿主 OS 用户内">默认本地主链</button><button type="button" class="tab-btn" role="tab" id="tab-v1" aria-selected="false" aria-controls="view-t3-connect" data-view-target="t3-connect" data-view-title="托管远程引导与两类可选中继通道" data-view-subtitle="中继签请求证明、宿主签发私钥绑定引导凭证，日常会话直连隧道不经中继">T3 Connect 远程引导</button><button type="button" class="tab-btn" role="tab" id="tab-v2" aria-selected="false" aria-controls="view-peer-workflow" data-view-target="peer-workflow" data-view-title="入向 /mcp 跨机委派与定时/持久化工作流" data-view-subtitle="同一宿主控制面通过 /mcp 围栏承接跨机子任务，并以热加载脚本编排多阶段流水线">跨机协作与自动化</button></div>
+    </header>
+    <main class="diagram-views">
+      <section class="view-panel is-active" id="view-local-main" data-view-panel="local-main" role="tabpanel" aria-labelledby="tab-v0">
+  <h2 class="nojs-view-title">多端接入与宿主默认执行主链（含 OpenCode 外连分支）</h2>
+  <p class="stage-scroll-hint">画布较宽，可左右滑动查看完整链路 ↔</p>
+  <div class="svg-stage">
+    <svg class="arch-svg" viewBox="0 0 1360 460" data-view-id="local-main" data-expected-tracks="7" data-min-readable-width="965" style="--svg-min-w: 965px" role="img" aria-label="多端接入与宿主默认执行主链（含 OpenCode 外连分支）">
+      <defs>
+        <filter id="card-shadow-v0" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/></filter>
+        <marker id="arrow-v0-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-blue"/></marker>
+      <marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-amber"/></marker>
+      <marker id="arrow-v0-purple" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-purple"/></marker>
+      <marker id="arrow-v0-green" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-green"/></marker>
+      <marker id="arrow-v0-red" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-red"/></marker>
+      </defs>
+      <g class="layer-zones"><g class="zone zone-slate">
+  <rect class="zone-box" x="24" y="24" width="276" height="404" rx="16" ry="16"/>
+  <rect class="zone-pill" x="40" y="12" width="124" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="102" y="27.5" text-anchor="middle">多端客户端接入域</text>
+</g>
+<g class="zone zone-blue">
+  <rect class="zone-box" x="330" y="24" width="620" height="404" rx="16" ry="16"/>
+  <rect class="zone-pill" x="346" y="12" width="212" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="452" y="27.5" text-anchor="middle">宿主控制面（默认 OS 账号边界）</text>
+</g>
+<g class="zone zone-purple">
+  <rect class="zone-box" x="980" y="24" width="356" height="404" rx="16" ry="16"/>
+  <rect class="zone-pill" x="996" y="12" width="148" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="1070" y="27.5" text-anchor="middle">代理执行与外连分支域</text>
+</g></g>
+      <g class="layer-edges"><g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-e0" data-edge-id="e1" data-from="clients" data-to="auth-gateway">
+  <path id="ep-v0-e0" class="edge-track edge-flow" data-path-id="ep-v0-e0" d="M 162 162 L 162 256" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="162" cy="162" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e0"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-e1" data-edge-id="e2" data-from="auth-gateway" data-to="orchestrator-sink">
+  <path id="ep-v0-e1" class="edge-track edge-flow" data-path-id="ep-v0-e1" d="M 262 304 L 301 304 Q 312 304 312 293 L 312 129 Q 312 118 323 118 L 352 118" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="262" cy="304" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e1"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v0-e2" data-edge-id="e3" data-from="orchestrator-sink" data-to="effect-worker">
+  <path id="ep-v0-e2" class="edge-track edge-flow" data-path-id="ep-v0-e2" d="M 588 118 L 696 118" marker-end="url(#arrow-v0-green)"/>
+  <circle class="edge-start" cx="588" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.10s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e2"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v0-e3" data-edge-id="e4" data-from="effect-worker" data-to="local-agents">
+  <path id="ep-v0-e3" class="edge-track edge-flow" data-path-id="ep-v0-e3" d="M 924 118 L 1050 118" marker-end="url(#arrow-v0-purple)"/>
+  <circle class="edge-start" cx="924" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.65s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e3"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-amber" data-certainty="verified" data-path-id="ep-v0-e4" data-edge-id="e5" data-from="effect-worker" data-to="opencode-remote">
+  <path id="ep-v0-e4" class="edge-track edge-flow" data-path-id="ep-v0-e4" d="M 810 162 L 810 293 Q 810 304 821 304 L 1054 304" marker-end="url(#arrow-v0-amber)"/>
+  <circle class="edge-start" cx="810" cy="162" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-2.20s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e4"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v0-e5" data-edge-id="e6" data-from="effect-worker" data-to="checkpoint-workspace">
+  <path id="ep-v0-e5" class="edge-track edge-flow" data-path-id="ep-v0-e5" d="M 768 162 L 768 275 Q 768 286 757 286 L 584 286" marker-end="url(#arrow-v0-green)"/>
+  <circle class="edge-start" cx="768" cy="162" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e5"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v0-e6" data-edge-id="e7" data-from="local-agents" data-to="orchestrator-sink">
+  <path id="ep-v0-e6" class="edge-track edge-flow" data-path-id="ep-v0-e6" d="M 1182 70 L 1182 53 Q 1182 42 1171 42 L 481 42 Q 470 42 470 53 L 470 70" marker-end="url(#arrow-v0-blue)"/>
+  <circle class="edge-start" cx="1182" cy="70" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v0-e6"/></animateMotion>
+  </g>
+</g></g>
+      <g class="layer-nodes"><g class="node node-blue shape-card surface-white" data-node-id="clients" data-shape="card" data-geom-x="48" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="桌面 / Web / 手机端 · client-runtime">
+  <defs><clipPath id="clip-v0-n0"><rect x="48" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="43.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="48" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="48" y="74" width="228" height="4" clip-path="url(#clip-v0-n0)"/>
+  <rect class="card-border" x="48" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="63" y="102">桌面 / Web / 手机端</text>
+  <text class="card-code" x="63" y="122">client-runtime</text>
+  <text class="card-summary" x="63" y="140">统一界面骨架与作用域凭证</text>
+</g>
+<g class="node node-amber shape-diamond surface-tint" data-node-id="auth-gateway" data-shape="diamond" data-geom-x="62" data-geom-y="256" data-geom-w="200" data-geom-h="96" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="鉴权门禁 · EnvAuth">
+  <polygon class="node-focus-ring" points="162,251 268,304 162,357 56,304"/>
+  <polygon class="diamond-bg" points="162,256 262,304 162,352 62,304" filter="url(#card-shadow-v0)"/>
+  <text class="diamond-title" x="162" y="301" text-anchor="middle">鉴权门禁</text>
+  <text class="diamond-code" x="162" y="320" text-anchor="middle">EnvAuth</text>
+</g>
+<g class="node node-blue shape-double surface-white" data-node-id="orchestrator-sink" data-shape="double" data-geom-x="356" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="纯决策与单事务落库 · Orchestrator + EventSink">
+  <defs><clipPath id="clip-v0-n2"><rect x="356" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="352" y="70" width="236" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="351.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="356" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="356" y="74" width="228" height="4" clip-path="url(#clip-v0-n2)"/>
+  <rect class="card-border" x="356" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="371" y="102">纯决策与单事务落库</text>
+  <text class="card-code" x="371" y="122">Orchestrator + EventSink</text>
+  <text class="card-summary" x="371" y="140">事件/投影/回执/Outbox 四写</text>
+</g>
+<g class="node node-green shape-card surface-white" data-node-id="effect-worker" data-shape="card" data-geom-x="696" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="异步泳道出站消费 · EffectWorker">
+  <defs><clipPath id="clip-v0-n3"><rect x="696" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="691.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="696" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="696" y="74" width="228" height="4" clip-path="url(#clip-v0-n3)"/>
+  <rect class="card-border" x="696" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="711" y="102">异步泳道出站消费</text>
+  <text class="card-code" x="711" y="122">EffectWorker</text>
+  <text class="card-summary" x="711" y="140">按线程串行驱动外部副作用</text>
+</g>
+<g class="node node-green shape-card surface-white" data-node-id="checkpoint-workspace" data-shape="card" data-geom-x="356" data-geom-y="260" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="隐藏检查点与宿主工作区 · TaskFolders / Checkpoint">
+  <defs><clipPath id="clip-v0-n4"><rect x="356" y="260" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="351.5" y="255.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="356" y="260" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="356" y="260" width="228" height="4" clip-path="url(#clip-v0-n4)"/>
+  <rect class="card-border" x="356" y="260" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="371" y="288">隐藏检查点与宿主工作区</text>
+  <text class="card-code" x="371" y="308">TaskFolders / Checkpoint</text>
+  <text class="card-summary" x="371" y="326">多仓工作树与延迟快照回滚</text>
+</g>
+<g class="node node-purple shape-double surface-white" data-node-id="local-agents" data-shape="double" data-geom-x="1054" data-geom-y="74" data-geom-w="256" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="本机 10 类编码代理 · ProviderAdapterV2">
+  <defs><clipPath id="clip-v0-n5"><rect x="1054" y="74" width="256" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="1050" y="70" width="264" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="1049.5" y="69.5" width="265" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="1054" y="74" width="256" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="1054" y="74" width="256" height="4" clip-path="url(#clip-v0-n5)"/>
+  <rect class="card-border" x="1054" y="74" width="256" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="1069" y="102">本机 10 类编码代理</text>
+  <text class="card-code" x="1069" y="122">ProviderAdapterV2</text>
+  <text class="card-summary" x="1069" y="140">默认宿主机进程与本机凭据</text>
+</g>
+<g class="node node-amber shape-card surface-white" data-node-id="opencode-remote" data-shape="card" data-geom-x="1054" data-geom-y="260" data-geom-w="256" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="OpenCode 外连既有服务 · serverUrl 分支">
+  <defs><clipPath id="clip-v0-n6"><rect x="1054" y="260" width="256" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="1049.5" y="255.5" width="265" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="1054" y="260" width="256" height="88" rx="12" ry="12" filter="url(#card-shadow-v0)"/>
+  <rect class="card-bar" x="1054" y="260" width="256" height="4" clip-path="url(#clip-v0-n6)"/>
+  <rect class="card-border" x="1054" y="260" width="256" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="1069" y="288">OpenCode 外连既有服务</text>
+  <text class="card-code" x="1069" y="308">serverUrl 分支</text>
+  <text class="card-summary" x="1069" y="326">物理落点可指向外部 OpenCode</text>
+</g></g>
+      <g class="layer-edge-labels"><g class="edge-label-group edge-blue" data-certainty="verified" data-path-id="ep-v0-e0" data-edge-id="e1" data-from="clients" data-to="auth-gateway">
+  <rect class="edge-pill" x="123.5" y="198.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="162" y="213.0" text-anchor="middle">发起请求</text>
+</g>
+<g class="edge-label-group edge-blue" data-certainty="verified" data-path-id="ep-v0-e1" data-edge-id="e2" data-from="auth-gateway" data-to="orchestrator-sink">
+  <rect class="edge-pill" x="273.5" y="200.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="312" y="215.0" text-anchor="middle">放行命令</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v0-e2" data-edge-id="e3" data-from="orchestrator-sink" data-to="effect-worker">
+  <rect class="edge-pill" x="603.5" y="107.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="642" y="122.0" text-anchor="middle">异步投递</text>
+</g>
+<g class="edge-label-group edge-purple" data-certainty="verified" data-path-id="ep-v0-e3" data-edge-id="e4" data-from="effect-worker" data-to="local-agents">
+  <rect class="edge-pill" x="948.5" y="107.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="987" y="122.0" text-anchor="middle">驱动代理</text>
+</g>
+<g class="edge-label-group edge-amber" data-certainty="verified" data-path-id="ep-v0-e4" data-edge-id="e5" data-from="effect-worker" data-to="opencode-remote">
+  <rect class="edge-pill" x="871.0" y="293.0" width="122" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="932" y="308.0" text-anchor="middle">配置 serverUrl</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v0-e5" data-edge-id="e6" data-from="effect-worker" data-to="checkpoint-workspace">
+  <rect class="edge-pill" x="637.5" y="275.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="676" y="290.0" text-anchor="middle">延迟快照</text>
+</g>
+<g class="edge-label-group edge-blue" data-certainty="verified" data-path-id="ep-v0-e6" data-edge-id="e7" data-from="local-agents" data-to="orchestrator-sink">
+  <rect class="edge-pill" x="787.5" y="31.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="826" y="46.0" text-anchor="middle">事件回写</text>
+</g></g>
+    </svg>
+  </div>
+</section>
+<section class="view-panel" id="view-t3-connect" data-view-panel="t3-connect" role="tabpanel" aria-labelledby="tab-v1">
+  <h2 class="nojs-view-title">托管远程引导与两类可选中继通道</h2>
+  <p class="stage-scroll-hint">画布较宽，可左右滑动查看完整链路 ↔</p>
+  <div class="svg-stage">
+    <svg class="arch-svg" viewBox="0 0 1280 440" data-view-id="t3-connect" data-expected-tracks="6" data-min-readable-width="908" style="--svg-min-w: 908px" role="img" aria-label="托管远程引导与两类可选中继通道">
+      <defs>
+        <filter id="card-shadow-v1" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/></filter>
+        <marker id="arrow-v1-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-blue"/></marker>
+      <marker id="arrow-v1-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-amber"/></marker>
+      <marker id="arrow-v1-purple" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-purple"/></marker>
+      <marker id="arrow-v1-green" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-green"/></marker>
+      <marker id="arrow-v1-red" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-red"/></marker>
+      </defs>
+      <g class="layer-zones"><g class="zone zone-slate">
+  <rect class="zone-box" x="24" y="24" width="276" height="384" rx="16" ry="16"/>
+  <rect class="zone-pill" x="40" y="12" width="86" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="83" y="27.5" text-anchor="middle">远程客户端</text>
+</g>
+<g class="zone zone-purple">
+  <rect class="zone-box" x="356" y="24" width="500" height="384" rx="16" ry="16"/>
+  <rect class="zone-pill" x="372" y="12" width="160" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="452" y="27.5" text-anchor="middle">T3 Connect 中继与边缘</text>
+</g>
+<g class="zone zone-blue">
+  <rect class="zone-box" x="888" y="24" width="368" height="384" rx="16" ry="16"/>
+  <rect class="zone-pill" x="904" y="12" width="148" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="978" y="27.5" text-anchor="middle">宿主环境（自有机器）</text>
+</g></g>
+      <g class="layer-edges"><g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v1-e0" data-edge-id="c1" data-from="remote-client" data-to="relay-worker">
+  <path id="ep-v1-e0" class="edge-track edge-flow" data-path-id="ep-v1-e0" d="M 276 118 L 380 118" marker-end="url(#arrow-v1-purple)"/>
+  <circle class="edge-start" cx="276" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e0"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v1-e1" data-edge-id="c2" data-from="relay-worker" data-to="host-cloudlink">
+  <path id="ep-v1-e1" class="edge-track edge-flow" data-path-id="ep-v1-e1" d="M 608 102 L 932 102" marker-end="url(#arrow-v1-purple)"/>
+  <circle class="edge-start" cx="608" cy="102" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e1"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v1-e2" data-edge-id="c3" data-from="host-cloudlink" data-to="relay-worker">
+  <path id="ep-v1-e2" class="edge-track edge-flow" data-path-id="ep-v1-e2" d="M 932 134 L 608 134" marker-end="url(#arrow-v1-blue)"/>
+  <circle class="edge-start" cx="932" cy="134" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.10s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e2"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v1-e3" data-edge-id="c4" data-from="remote-client" data-to="cf-tunnel">
+  <path id="ep-v1-e3" class="edge-track edge-flow" data-path-id="ep-v1-e3" d="M 162 162 L 162 373 Q 162 384 173 384 L 723 384 Q 734 384 734 373 L 734 344" marker-end="url(#arrow-v1-green)"/>
+  <circle class="edge-start" cx="162" cy="162" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.65s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e3"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v1-e4" data-edge-id="c5" data-from="cf-tunnel" data-to="host-session">
+  <path id="ep-v1-e4" class="edge-track edge-flow" data-path-id="ep-v1-e4" d="M 832 300 L 936 300" marker-end="url(#arrow-v1-green)"/>
+  <circle class="edge-start" cx="832" cy="300" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-2.20s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e4"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-amber" data-certainty="verified" data-path-id="ep-v1-e5" data-edge-id="c6" data-from="host-cloudlink" data-to="optional-relay">
+  <path id="ep-v1-e5" class="edge-track edge-flow" data-path-id="ep-v1-e5" d="M 1000 162 L 1000 197 Q 1000 208 989 208 L 505 208 Q 494 208 494 219 L 494 256" marker-end="url(#arrow-v1-amber)"/>
+  <circle class="edge-start" cx="1000" cy="162" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v1-e5"/></animateMotion>
+  </g>
+</g></g>
+      <g class="layer-nodes"><g class="node node-blue shape-card surface-white" data-node-id="remote-client" data-shape="card" data-geom-x="48" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="远程 Web / 手机端 · DPoP KeyPair">
+  <defs><clipPath id="clip-v1-n0"><rect x="48" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="43.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="48" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="48" y="74" width="228" height="4" clip-path="url(#clip-v1-n0)"/>
+  <rect class="card-border" x="48" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="63" y="102">远程 Web / 手机端</text>
+  <text class="card-code" x="63" y="122">DPoP KeyPair</text>
+  <text class="card-summary" x="63" y="140">持有客户端私钥，直连兑换会话</text>
+</g>
+<g class="node node-purple shape-card surface-white" data-node-id="relay-worker" data-shape="card" data-geom-x="380" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="T3 Connect 中继服务 · EnvironmentConnector">
+  <defs><clipPath id="clip-v1-n1"><rect x="380" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="375.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="380" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="380" y="74" width="228" height="4" clip-path="url(#clip-v1-n1)"/>
+  <rect class="card-border" x="380" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="395" y="102">T3 Connect 中继服务</text>
+  <text class="card-code" x="395" y="122">EnvironmentConnector</text>
+  <text class="card-summary" x="395" y="140">签发请求证明并验回执转发</text>
+</g>
+<g class="node node-amber shape-card surface-white" data-node-id="optional-relay" data-shape="card" data-geom-x="380" data-geom-y="256" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="两类可选中继通道 · HookInbox / Awareness">
+  <defs><clipPath id="clip-v1-n2"><rect x="380" y="256" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="375.5" y="251.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="380" y="256" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="380" y="256" width="228" height="4" clip-path="url(#clip-v1-n2)"/>
+  <rect class="card-border" x="380" y="256" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="395" y="284">两类可选中继通道</text>
+  <text class="card-code" x="395" y="304">HookInbox / Awareness</text>
+  <text class="card-summary" x="395" y="322">Webhook 暂存与移动状态通知</text>
+</g>
+<g class="node node-green shape-card surface-white" data-node-id="cf-tunnel" data-shape="card" data-geom-x="636" data-geom-y="256" data-geom-w="196" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="托管回环隧道 · cloudflared">
+  <defs><clipPath id="clip-v1-n3"><rect x="636" y="256" width="196" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="631.5" y="251.5" width="205" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="636" y="256" width="196" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="636" y="256" width="196" height="4" clip-path="url(#clip-v1-n3)"/>
+  <rect class="card-border" x="636" y="256" width="196" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="651" y="284">托管回环隧道</text>
+  <text class="card-code" x="651" y="304">cloudflared</text>
+  <text class="card-summary" x="651" y="322">加密直连宿主环回端口</text>
+</g>
+<g class="node node-blue shape-double surface-white" data-node-id="host-cloudlink" data-shape="double" data-geom-x="936" data-geom-y="74" data-geom-w="276" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="宿主核验并签发凭证 · CloudLink">
+  <defs><clipPath id="clip-v1-n4"><rect x="936" y="74" width="276" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="932" y="70" width="284" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="931.5" y="69.5" width="285" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="936" y="74" width="276" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="936" y="74" width="276" height="4" clip-path="url(#clip-v1-n4)"/>
+  <rect class="card-border" x="936" y="74" width="276" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="951" y="102">宿主核验并签发凭证</text>
+  <text class="card-code" x="951" y="122">CloudLink</text>
+  <text class="card-summary" x="951" y="140">验重放并签发 DPoP 引导凭证</text>
+</g>
+<g class="node node-green shape-card surface-white" data-node-id="host-session" data-shape="card" data-geom-x="936" data-geom-y="256" data-geom-w="276" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="宿主常规会话服务 · EnvironmentAuth">
+  <defs><clipPath id="clip-v1-n5"><rect x="936" y="256" width="276" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="931.5" y="251.5" width="285" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="936" y="256" width="276" height="88" rx="12" ry="12" filter="url(#card-shadow-v1)"/>
+  <rect class="card-bar" x="936" y="256" width="276" height="4" clip-path="url(#clip-v1-n5)"/>
+  <rect class="card-border" x="936" y="256" width="276" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="951" y="284">宿主常规会话服务</text>
+  <text class="card-code" x="951" y="304">EnvironmentAuth</text>
+  <text class="card-summary" x="951" y="322">凭引导凭证兑换常规会话</text>
+</g></g>
+      <g class="layer-edge-labels"><g class="edge-label-group edge-purple" data-certainty="verified" data-path-id="ep-v1-e0" data-edge-id="c1" data-from="remote-client" data-to="relay-worker">
+  <rect class="edge-pill" x="289.5" y="107.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="328" y="122.0" text-anchor="middle">申请接入</text>
+</g>
+<g class="edge-label-group edge-purple" data-certainty="verified" data-path-id="ep-v1-e1" data-edge-id="c2" data-from="relay-worker" data-to="host-cloudlink">
+  <rect class="edge-pill" x="731.5" y="91.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="770" y="106.0" text-anchor="middle">请求证明</text>
+</g>
+<g class="edge-label-group edge-blue" data-certainty="verified" data-path-id="ep-v1-e2" data-edge-id="c3" data-from="host-cloudlink" data-to="relay-worker">
+  <rect class="edge-pill" x="718.5" y="123.0" width="103" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="770" y="138.0" text-anchor="middle">宿主签发凭证</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v1-e3" data-edge-id="c4" data-from="remote-client" data-to="cf-tunnel">
+  <rect class="edge-pill" x="357.0" y="373.0" width="182" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="448" y="388.0" text-anchor="middle">直连隧道（日常不经中继）</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v1-e4" data-edge-id="c5" data-from="cf-tunnel" data-to="host-session">
+  <rect class="edge-pill" x="845.5" y="289.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="884" y="304.0" text-anchor="middle">兑换会话</text>
+</g>
+<g class="edge-label-group edge-amber" data-certainty="verified" data-path-id="ep-v1-e5" data-edge-id="c6" data-from="host-cloudlink" data-to="optional-relay">
+  <rect class="edge-pill" x="692.0" y="197.0" width="110" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="747" y="212.0" text-anchor="middle">可选上报/暂存</text>
+</g></g>
+    </svg>
+  </div>
+</section>
+<section class="view-panel" id="view-peer-workflow" data-view-panel="peer-workflow" role="tabpanel" aria-labelledby="tab-v2">
+  <h2 class="nojs-view-title">入向 /mcp 跨机委派与定时/持久化工作流</h2>
+  <p class="stage-scroll-hint">画布较宽，可左右滑动查看完整链路 ↔</p>
+  <div class="svg-stage">
+    <svg class="arch-svg" viewBox="0 0 1320 430" data-view-id="peer-workflow" data-expected-tracks="5" data-min-readable-width="936" style="--svg-min-w: 936px" role="img" aria-label="入向 /mcp 跨机委派与定时/持久化工作流">
+      <defs>
+        <filter id="card-shadow-v2" x="-8%" y="-12%" width="116%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/></filter>
+        <marker id="arrow-v2-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-blue"/></marker>
+      <marker id="arrow-v2-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-amber"/></marker>
+      <marker id="arrow-v2-purple" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-purple"/></marker>
+      <marker id="arrow-v2-green" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-green"/></marker>
+      <marker id="arrow-v2-red" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-red"/></marker>
+      </defs>
+      <g class="layer-zones"><g class="zone zone-slate">
+  <rect class="zone-box" x="24" y="24" width="276" height="376" rx="16" ry="16"/>
+  <rect class="zone-pill" x="40" y="12" width="124" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="102" y="27.5" text-anchor="middle">触发与协作入口域</text>
+</g>
+<g class="zone zone-blue">
+  <rect class="zone-box" x="364" y="24" width="590" height="376" rx="16" ry="16"/>
+  <rect class="zone-pill" x="380" y="12" width="124" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="442" y="27.5" text-anchor="middle">宿主编排与门禁域</text>
+</g>
+<g class="zone zone-green">
+  <rect class="zone-box" x="984" y="24" width="312" height="376" rx="16" ry="16"/>
+  <rect class="zone-pill" x="1000" y="12" width="124" height="24" rx="12" ry="12"/>
+  <text class="zone-label" x="1062" y="27.5" text-anchor="middle">执行与远端目标域</text>
+</g></g>
+      <g class="layer-edges"><g class="edge edge-purple" data-certainty="verified" data-path-id="ep-v2-e0" data-edge-id="p1" data-from="peer-caller" data-to="mcp-guard">
+  <path id="ep-v2-e0" class="edge-track edge-flow" data-path-id="ep-v2-e0" d="M 276 118 L 400 118" marker-end="url(#arrow-v2-purple)"/>
+  <circle class="edge-start" cx="276" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="0.00s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v2-e0"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-blue" data-certainty="verified" data-path-id="ep-v2-e1" data-edge-id="p2" data-from="mcp-guard" data-to="remote-delegation">
+  <path id="ep-v2-e1" class="edge-track edge-flow" data-path-id="ep-v2-e1" d="M 600 118 L 704 118" marker-end="url(#arrow-v2-blue)"/>
+  <circle class="edge-start" cx="600" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-0.55s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v2-e1"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v2-e2" data-edge-id="p3" data-from="remote-delegation" data-to="managed-thread">
+  <path id="ep-v2-e2" class="edge-track edge-flow" data-path-id="ep-v2-e2" d="M 932 118 L 1131 118 Q 1142 118 1142 129 L 1142 160" marker-end="url(#arrow-v2-green)"/>
+  <circle class="edge-start" cx="932" cy="118" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.10s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v2-e2"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-amber" data-certainty="verified" data-path-id="ep-v2-e3" data-edge-id="p4" data-from="auto-triggers" data-to="workflow-sched">
+  <path id="ep-v2-e3" class="edge-track edge-flow" data-path-id="ep-v2-e3" d="M 276 300 L 386 300" marker-end="url(#arrow-v2-amber)"/>
+  <circle class="edge-start" cx="276" cy="300" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-1.65s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v2-e3"/></animateMotion>
+  </g>
+</g>
+<g class="edge edge-green" data-certainty="verified" data-path-id="ep-v2-e4" data-edge-id="p5" data-from="workflow-sched" data-to="managed-thread">
+  <path id="ep-v2-e4" class="edge-track edge-flow" data-path-id="ep-v2-e4" d="M 622 300 L 1131 300 Q 1142 300 1142 289 L 1142 256" marker-end="url(#arrow-v2-green)"/>
+  <circle class="edge-start" cx="622" cy="300" r="3.2"/>
+  <g class="edge-particle">
+    <circle class="particle-halo" r="6.5"/>
+    <circle class="particle-core" r="3.2"/>
+    <animateMotion dur="2.80s" begin="-2.20s" repeatCount="indefinite" calcMode="linear"><mpath href="#ep-v2-e4"/></animateMotion>
+  </g>
+</g></g>
+      <g class="layer-nodes"><g class="node node-purple shape-card surface-white" data-node-id="peer-caller" data-shape="card" data-geom-x="48" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="对等环境 / 外部 MCP · PeerLinks / OAuth">
+  <defs><clipPath id="clip-v2-n0"><rect x="48" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="43.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="48" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v2)"/>
+  <rect class="card-bar" x="48" y="74" width="228" height="4" clip-path="url(#clip-v2-n0)"/>
+  <rect class="card-border" x="48" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="63" y="102">对等环境 / 外部 MCP</text>
+  <text class="card-code" x="63" y="122">PeerLinks / OAuth</text>
+  <text class="card-summary" x="63" y="140">跨机委派或受控外部工具调用</text>
+</g>
+<g class="node node-amber shape-card surface-white" data-node-id="auto-triggers" data-shape="card" data-geom-x="48" data-geom-y="256" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="定时 / Webhook / Issue · triggers.ts">
+  <defs><clipPath id="clip-v2-n1"><rect x="48" y="256" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="43.5" y="251.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="48" y="256" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v2)"/>
+  <rect class="card-bar" x="48" y="256" width="228" height="4" clip-path="url(#clip-v2-n1)"/>
+  <rect class="card-border" x="48" y="256" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="63" y="284">定时 / Webhook / Issue</text>
+  <text class="card-code" x="63" y="304">triggers.ts</text>
+  <text class="card-summary" x="63" y="322">周期调度、钩子与仓库事件</text>
+</g>
+<g class="node node-amber shape-diamond surface-tint" data-node-id="mcp-guard" data-shape="diamond" data-geom-x="400" data-geom-y="70" data-geom-w="200" data-geom-h="96" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="/mcp 门禁 · McpAccess">
+  <polygon class="node-focus-ring" points="500,65 606,118 500,171 394,118"/>
+  <polygon class="diamond-bg" points="500,70 600,118 500,166 400,118" filter="url(#card-shadow-v2)"/>
+  <text class="diamond-title" x="500" y="115" text-anchor="middle">/mcp 门禁</text>
+  <text class="diamond-code" x="500" y="134" text-anchor="middle">McpAccess</text>
+</g>
+<g class="node node-blue shape-card surface-white" data-node-id="workflow-sched" data-shape="card" data-geom-x="386" data-geom-y="256" data-geom-w="236" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="定时与持久化工作流引擎 · Scheduled / Workflow">
+  <defs><clipPath id="clip-v2-n3"><rect x="386" y="256" width="236" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="381.5" y="251.5" width="245" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="386" y="256" width="236" height="88" rx="12" ry="12" filter="url(#card-shadow-v2)"/>
+  <rect class="card-bar" x="386" y="256" width="236" height="4" clip-path="url(#clip-v2-n3)"/>
+  <rect class="card-border" x="386" y="256" width="236" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="401" y="284">定时与持久化工作流引擎</text>
+  <text class="card-code" x="401" y="304">Scheduled / Workflow</text>
+  <text class="card-summary" x="401" y="322">单轮调度与多步断点续跑</text>
+</g>
+<g class="node node-blue shape-card surface-white" data-node-id="remote-delegation" data-shape="card" data-geom-x="704" data-geom-y="74" data-geom-w="228" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="跨机跟踪与状态汇总 · RemoteDelegation">
+  <defs><clipPath id="clip-v2-n4"><rect x="704" y="74" width="228" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-focus-ring" x="699.5" y="69.5" width="237" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="704" y="74" width="228" height="88" rx="12" ry="12" filter="url(#card-shadow-v2)"/>
+  <rect class="card-bar" x="704" y="74" width="228" height="4" clip-path="url(#clip-v2-n4)"/>
+  <rect class="card-border" x="704" y="74" width="228" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="719" y="102">跨机跟踪与状态汇总</text>
+  <text class="card-code" x="719" y="122">RemoteDelegation</text>
+  <text class="card-summary" x="719" y="140">落盘跟踪并按断链/父停分流</text>
+</g>
+<g class="node node-green shape-double surface-white" data-node-id="managed-thread" data-shape="double" data-geom-x="1020" data-geom-y="164" data-geom-w="244" data-geom-h="88" role="button" tabindex="0" aria-expanded="false" aria-controls="node-popover" aria-label="受控目标线程执行 · OrchestrationV2">
+  <defs><clipPath id="clip-v2-n5"><rect x="1020" y="164" width="244" height="88" rx="12" ry="12"/></clipPath></defs>
+  <rect class="node-double-ring" x="1016" y="160" width="252" height="96" rx="15" ry="15"/>
+  <rect class="node-focus-ring" x="1015.5" y="159.5" width="253" height="97" rx="15.5" ry="15.5"/>
+  <rect class="card-bg" x="1020" y="164" width="244" height="88" rx="12" ry="12" filter="url(#card-shadow-v2)"/>
+  <rect class="card-bar" x="1020" y="164" width="244" height="4" clip-path="url(#clip-v2-n5)"/>
+  <rect class="card-border" x="1020" y="164" width="244" height="88" rx="12" ry="12"/>
+  <text class="card-title" x="1035" y="192">受控目标线程执行</text>
+  <text class="card-code" x="1035" y="212">OrchestrationV2</text>
+  <text class="card-summary" x="1035" y="230">按交集模式或工作流步骤运行</text>
+</g></g>
+      <g class="layer-edge-labels"><g class="edge-label-group edge-purple" data-certainty="verified" data-path-id="ep-v2-e0" data-edge-id="p1" data-from="peer-caller" data-to="mcp-guard">
+  <rect class="edge-pill" x="295.0" y="107.0" width="86" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="338" y="122.0" text-anchor="middle">调用 /mcp</text>
+</g>
+<g class="edge-label-group edge-blue" data-certainty="verified" data-path-id="ep-v2-e1" data-edge-id="p2" data-from="mcp-guard" data-to="remote-delegation">
+  <rect class="edge-pill" x="613.5" y="107.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="652" y="122.0" text-anchor="middle">围栏放行</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v2-e2" data-edge-id="p3" data-from="remote-delegation" data-to="managed-thread">
+  <rect class="edge-pill" x="998.5" y="107.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="1037" y="122.0" text-anchor="middle">启子线程</text>
+</g>
+<g class="edge-label-group edge-amber" data-certainty="verified" data-path-id="ep-v2-e3" data-edge-id="p4" data-from="auto-triggers" data-to="workflow-sched">
+  <rect class="edge-pill" x="292.5" y="289.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="331" y="304.0" text-anchor="middle">校验触发</text>
+</g>
+<g class="edge-label-group edge-green" data-certainty="verified" data-path-id="ep-v2-e4" data-edge-id="p5" data-from="workflow-sched" data-to="managed-thread">
+  <rect class="edge-pill" x="843.5" y="289.0" width="77" height="22" rx="11" ry="11"/>
+  <text class="edge-pill-text" x="882" y="304.0" text-anchor="middle">编排运行</text>
+</g></g>
+    </svg>
+  </div>
+</section>
+    </main>
+    <div id="node-popover" class="popover" role="dialog" aria-modal="false" aria-labelledby="pop-title" hidden>
+      <h2 id="pop-title" class="pop-title"></h2>
+      <div class="pop-pills" id="pop-pills"></div>
+      <p class="pop-body" id="pop-body"></p>
+      <div class="pop-sources" id="pop-sources" hidden></div>
+    </div>
+    <details id="diagram-source-index" open>
+      <summary>节点说明与固定版本源码索引</summary>
+      <div class="idx-grid">
+        <article class="idx-item" data-node-id="clients" data-tone="blue">
+  <h3 class="idx-title">桌面 / Web / 手机端</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">client-runtime</span></div>
+  <p class="idx-desc">桌面端内嵌服务端，Web 与手机端通过作用域会话经 HTTP 与 WebSocket 直连宿主；日常会话不经过云端中继。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/client-runtime/src/state/shell.ts#L138-L208" data-source-id="t3code" data-path="packages/client-runtime/src/state/shell.ts" data-start="138" data-end="208" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/client-runtime/src/state/shell.ts L138-L208</span></a></div>
+</article>
+<article class="idx-item" data-node-id="auth-gateway" data-tone="amber">
+  <h3 class="idx-title">鉴权门禁</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">EnvAuth</span></div>
+  <p class="idx-desc">宿主服务端统一校验环境会话、外部 MCP 受众与访客凭证，按方法维度拦截越权操作。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1579-L1681" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1579" data-end="1681" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1579-L1681</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/RpcAuthorization.ts#L45-L130" data-source-id="t3code" data-path="apps/server/src/auth/RpcAuthorization.ts" data-start="45" data-end="130" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/RpcAuthorization.ts L45-L130</span></a></div>
+</article>
+<article class="idx-item" data-node-id="orchestrator-sink" data-tone="blue">
+  <h3 class="idx-title">纯决策与单事务落库</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">Orchestrator + EventSink</span></div>
+  <p class="idx-desc">用户命令先经无副作用决策，再在单次 SQLite 事务中原子写入事件、当前状态投影表、命令回执与出站箱，随后立即返回回执。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/EventSink.ts#L876-L915" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/EventSink.ts" data-start="876" data-end="915" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/EventSink.ts L876-L915</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/Orchestrator.ts#L1986-L2002" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/Orchestrator.ts" data-start="1986" data-end="2002" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/Orchestrator.ts L1986-L2002</span></a></div>
+</article>
+<article class="idx-item" data-node-id="effect-worker" data-tone="green">
+  <h3 class="idx-title">异步泳道出站消费</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">EffectWorker</span></div>
+  <p class="idx-desc">后台协程按线程顺序消费 Outbox，把数据库事务与耗时的外部代理进程、检查点捕获彻底解耦。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/EffectWorker.ts#L56-L125" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/EffectWorker.ts" data-start="56" data-end="125" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/EffectWorker.ts L56-L125</span></a></div>
+</article>
+<article class="idx-item" data-node-id="checkpoint-workspace" data-tone="green">
+  <h3 class="idx-title">隐藏检查点与宿主工作区</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">TaskFolders / Checkpoint</span></div>
+  <p class="idx-desc">文件读写、单仓/多仓 Git Worktree 与延迟捕获的隐藏 Git Ref 检查点默认全部落在宿主本地磁盘。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L72-L130" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/CheckpointCaptureService.ts" data-start="72" data-end="130" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/CheckpointCaptureService.ts L72-L130</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/workspace/TaskFolders.ts#L1329-L1372" data-source-id="t3code" data-path="apps/server/src/workspace/TaskFolders.ts" data-start="1329" data-end="1372" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/workspace/TaskFolders.ts L1329-L1372</span></a></div>
+</article>
+<article class="idx-item" data-node-id="local-agents" data-tone="purple">
+  <h3 class="idx-title">本机 10 类编码代理</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">ProviderAdapterV2</span></div>
+  <p class="idx-desc">统一驱动 Claude、Codex、OpenCode、Grok Build、Pi、Muse Code 与 ACP 代理；默认均在宿主 OS 账号下运行，未见租户云沙箱。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/provider/builtInDrivers.ts#L31-L42" data-source-id="t3code" data-path="apps/server/src/provider/builtInDrivers.ts" data-start="31" data-end="42" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/provider/builtInDrivers.ts L31-L42</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/provider-core/src/server/ProviderAdapter.ts#L52-L120" data-source-id="t3code" data-path="packages/provider-core/src/server/ProviderAdapter.ts" data-start="52" data-end="120" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/provider-core/src/server/ProviderAdapter.ts L52-L120</span></a></div>
+</article>
+<article class="idx-item" data-node-id="opencode-remote" data-tone="amber">
+  <h3 class="idx-title">OpenCode 外连既有服务</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">serverUrl 分支</span></div>
+  <p class="idx-desc">配置 serverUrl 后，OpenCode 驱动连往既有服务而非本机拉起子进程；外连 1.x 跳过用户 MCP，外连 2.x 仍提交用户 MCP（跳过 t3-code）。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/provider-opencode/src/settings.ts#L29-L35" data-source-id="t3code" data-path="packages/provider-opencode/src/settings.ts" data-start="29" data-end="35" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/provider-opencode/src/settings.ts L29-L35</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/packages/provider-opencode/src/server/v2/OpenCode2Server.ts#L150-L159" data-source-id="t3code" data-path="packages/provider-opencode/src/server/v2/OpenCode2Server.ts" data-start="150" data-end="159" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> packages/provider-opencode/src/server/v2/OpenCode2Server.ts L150-L159</span></a></div>
+</article>
+<article class="idx-item" data-node-id="remote-client" data-tone="blue">
+  <h3 class="idx-title">远程 Web / 手机端</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">DPoP KeyPair</span></div>
+  <p class="idx-desc">远程客户端先通过中继换取宿主签发的绑定凭证，随后直接经托管隧道与宿主建立日常 HTTP/WS 会话。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1143-L1207" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1143" data-end="1207" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1143-L1207</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1584-L1615" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1584" data-end="1615" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1584-L1615</span></a></div>
+</article>
+<article class="idx-item" data-node-id="relay-worker" data-tone="purple">
+  <h3 class="idx-title">T3 Connect 中继服务</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">EnvironmentConnector</span></div>
+  <p class="idx-desc">中继仅签发一次性请求证明并核验宿主回执，不参与常规对话与代码数据面转发；托管策略可整体禁用。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/environments/EnvironmentConnector.ts#L625-L697" data-source-id="t3code" data-path="infra/relay/src/environments/EnvironmentConnector.ts" data-start="625" data-end="697" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/environments/EnvironmentConnector.ts L625-L697</span></a></div>
+</article>
+<article class="idx-item" data-node-id="optional-relay" data-tone="amber">
+  <h3 class="idx-title">两类可选中继通道</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">HookInbox / Awareness</span></div>
+  <p class="idx-desc">日常会话之外存在两类可选经中继路径：自动化 Webhook 转发与离线暂存信箱，以及移动推送/实时活动（含线程、项目标题与状态）。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/infra/relay/src/hooks/HookForwarder.ts#L337-L369" data-source-id="t3code" data-path="infra/relay/src/hooks/HookForwarder.ts" data-start="337" data-end="369" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> infra/relay/src/hooks/HookForwarder.ts L337-L369</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/relay/AgentAwarenessRelay.ts#L508-L575" data-source-id="t3code" data-path="apps/server/src/relay/AgentAwarenessRelay.ts" data-start="508" data-end="575" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/relay/AgentAwarenessRelay.ts L508-L575</span></a></div>
+</article>
+<article class="idx-item" data-node-id="cf-tunnel" data-tone="green">
+  <h3 class="idx-title">托管回环隧道</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">cloudflared</span></div>
+  <p class="idx-desc">由宿主管理的 cloudflared 隧道直连本机回环地址，承载常规 HTTP 与 WebSocket 流量。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/ManagedEndpointRuntime.ts#L33-L140" data-source-id="t3code" data-path="apps/server/src/cloud/ManagedEndpointRuntime.ts" data-start="33" data-end="140" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/ManagedEndpointRuntime.ts L33-L140</span></a></div>
+</article>
+<article class="idx-item" data-node-id="host-cloudlink" data-tone="blue">
+  <h3 class="idx-title">宿主核验并签发凭证</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">CloudLink</span></div>
+  <p class="idx-desc">宿主环境验证中继请求证明与防重放标记，由本机签发绑定客户端 DPoP 公钥的一次性引导凭证，可选要求设备审批。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/cloud/CloudLink.ts#L1645-L1672" data-source-id="t3code" data-path="apps/server/src/cloud/CloudLink.ts" data-start="1645" data-end="1672" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/cloud/CloudLink.ts L1645-L1672</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1302-L1337" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1302" data-end="1337" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1302-L1337</span></a></div>
+</article>
+<article class="idx-item" data-node-id="host-session" data-tone="green">
+  <h3 class="idx-title">宿主常规会话服务</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">EnvironmentAuth</span></div>
+  <p class="idx-desc">客户端直接通过隧道向宿主兑换会话凭证，此后所有对话、文件读取与审批均在直连通道完成。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/EnvironmentAuth.ts#L1143-L1207" data-source-id="t3code" data-path="apps/server/src/auth/EnvironmentAuth.ts" data-start="1143" data-end="1207" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/EnvironmentAuth.ts L1143-L1207</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/auth/PairingGrantStore.ts#L712-L716" data-source-id="t3code" data-path="apps/server/src/auth/PairingGrantStore.ts" data-start="712" data-end="716" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/auth/PairingGrantStore.ts L712-L716</span></a></div>
+</article>
+<article class="idx-item" data-node-id="peer-caller" data-tone="purple">
+  <h3 class="idx-title">对等环境 / 外部 MCP</h3>
+  <div class="idx-pills"><span class="idx-pill pill-purple" data-tone="purple">PeerLinks / OAuth</span></div>
+  <p class="idx-desc">另一台 T3 环境或外部 OAuth 客户端经 /mcp 接入；非完全权限链接在接收端打上不可变来源围栏。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/PeerLinks.ts#L49-L130" data-source-id="t3code" data-path="apps/server/src/peer/PeerLinks.ts" data-start="49" data-end="130" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/PeerLinks.ts L49-L130</span></a></div>
+</article>
+<article class="idx-item" data-node-id="auto-triggers" data-tone="amber">
+  <h3 class="idx-title">定时 / Webhook / Issue</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">triggers.ts</span></div>
+  <p class="idx-desc">支持单提示词定时/Webhook 任务，也支持热加载 TypeScript 持久化工作流的定时、Webhook 与新 Issue/PR 触发。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/workflows/triggers.ts#L23-L95" data-source-id="t3code" data-path="apps/server/src/workflows/triggers.ts" data-start="23" data-end="95" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/workflows/triggers.ts L23-L95</span></a></div>
+</article>
+<article class="idx-item" data-node-id="mcp-guard" data-tone="amber">
+  <h3 class="idx-title">/mcp 门禁</h3>
+  <div class="idx-pills"><span class="idx-pill pill-amber" data-tone="amber">McpAccess</span></div>
+  <p class="idx-desc">所有内置工具必须显式声明访问边界；受限对等链接按不可变 linkOrigin 约束跨链变更（仅可变更自己派生线程，禁改宿主全局项；部分读工具按独立声明放行，非线程保密隔离）。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L152-L165" data-source-id="t3code" data-path="apps/server/src/mcp/McpToolAccess.ts" data-start="152" data-end="165" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/McpToolAccess.ts L152-L165</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/McpToolAccess.ts#L238-L251" data-source-id="t3code" data-path="apps/server/src/mcp/McpToolAccess.ts" data-start="238" data-end="251" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/McpToolAccess.ts L238-L251</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/mcp/linkOrigin.ts#L46-L62" data-source-id="t3code" data-path="apps/server/src/mcp/linkOrigin.ts" data-start="46" data-end="62" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/mcp/linkOrigin.ts L46-L62</span></a></div>
+</article>
+<article class="idx-item" data-node-id="workflow-sched" data-tone="blue">
+  <h3 class="idx-title">定时与持久化工作流引擎</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">Scheduled / Workflow</span></div>
+  <p class="idx-desc">定时任务按限流与排队上限发起单轮代理；持久化工作流热加载宿主 ~/.t3/workflows/ 脚本，串起代码、代理与人工审批。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/scheduledTasks/ScheduledTaskService.ts#L90-L160" data-source-id="t3code" data-path="apps/server/src/scheduledTasks/ScheduledTaskService.ts" data-start="90" data-end="160" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/scheduledTasks/ScheduledTaskService.ts L90-L160</span></a> <a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/workflows/WorkflowRuntime.ts#L1-L82" data-source-id="t3code" data-path="apps/server/src/workflows/WorkflowRuntime.ts" data-start="1" data-end="82" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/workflows/WorkflowRuntime.ts L1-L82</span></a></div>
+</article>
+<article class="idx-item" data-node-id="remote-delegation" data-tone="blue">
+  <h3 class="idx-title">跨机跟踪与状态汇总</h3>
+  <div class="idx-pills"><span class="idx-pill pill-blue" data-tone="blue">RemoteDelegation</span></div>
+  <p class="idx-desc">发起端持续 follow 远端任务，区分短暂掉线重试、撤链记败不发 Stop 与父停重连补发 Stop 三种结局。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/peer/RemoteDelegation.ts#L763-L812" data-source-id="t3code" data-path="apps/server/src/peer/RemoteDelegation.ts" data-start="763" data-end="812" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/peer/RemoteDelegation.ts L763-L812</span></a></div>
+</article>
+<article class="idx-item" data-node-id="managed-thread" data-tone="green">
+  <h3 class="idx-title">受控目标线程执行</h3>
+  <div class="idx-pills"><span class="idx-pill pill-green" data-tone="green">OrchestrationV2</span></div>
+  <p class="idx-desc">跨机子任务与工作流代理步骤最终都落回同一套 OrchestrationV2 线程与运行状态机，受托管策略与权限交集约束。</p>
+  <div class="idx-cites"><a href="https://github.com/pingdotgg/t3code/blob/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f/apps/server/src/orchestration-v2/EventSink.ts#L876-L905" data-source-id="t3code" data-path="apps/server/src/orchestration-v2/EventSink.ts" data-start="876" data-end="905" data-revision="cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" class="cite"><span class="cite-id">t3code</span><span class="cite-rest" cite-prefix="t3code"> apps/server/src/orchestration-v2/EventSink.ts L876-L905</span></a></div>
+</article>
+      </div>
+    </details>
+  </div>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      root.dataset.js = '1';
+      const isStandalone = window.self === window.top;
+      if (isStandalone) root.dataset.standalone = '1';
+
+      const shell = document.querySelector('.diagram-shell');
+      const diagramId = shell.dataset.diagramId;
+      const sourceIndex = document.getElementById('diagram-source-index');
+      sourceIndex.open = location.hash === '#diagram-source-index';
+
+      const heroTitle = document.getElementById('hero-title');
+      const heroSubtitle = document.getElementById('hero-subtitle');
+      const tabBtns = [...document.querySelectorAll('.tab-btn')];
+      const panels = [...document.querySelectorAll('.view-panel')];
+      const stages = [...document.querySelectorAll('.svg-stage')];
+      const svgs = [...document.querySelectorAll('.arch-svg')];
+      const nodes = [...document.querySelectorAll('.node[data-node-id]')];
+      const articles = new Map([...sourceIndex.querySelectorAll('article[data-node-id]')].map(a => [a.dataset.nodeId, a]));
+
+      const pop = document.getElementById('node-popover');
+      const popTitle = document.getElementById('pop-title');
+      const popPills = document.getElementById('pop-pills');
+      const popBody = document.getElementById('pop-body');
+      const popSources = document.getElementById('pop-sources');
+
+      let activeNode = null;
+      let suppressedNode = null;
+      let closeTimer = null;
+      let nodeHover = false;
+      let nodeFocus = false;
+      let popHover = false;
+      let popFocusWithin = false;
+
+      const hoverCapable = () => window.matchMedia('(hover: hover)').matches;
+      const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+      function syncSvgMotion(paused) {
+        for (const svg of svgs) {
+          try {
+            if (paused) svg.pauseAnimations();
+            else svg.unpauseAnimations();
+          } catch {}
+        }
+      }
+
+      const motionBtn = document.getElementById('toggle-motion');
+      function applyMotion(paused) {
+        if (paused) root.dataset.motion = 'paused';
+        else delete root.dataset.motion;
+        motionBtn.setAttribute('aria-pressed', String(paused));
+        motionBtn.textContent = paused ? '继续动画' : '暂停动画';
+        syncSvgMotion(paused);
+      }
+      if (reducedMotionQuery.matches) applyMotion(true);
+      reducedMotionQuery.addEventListener('change', e => applyMotion(e.matches));
+      motionBtn.addEventListener('click', () => {
+        applyMotion(root.dataset.motion !== 'paused');
+      });
+
+      function setTheme(theme) {
+        if (theme === 'system') delete root.dataset.theme;
+        else if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+      }
+      const themeBtn = document.getElementById('toggle-theme');
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const isDark = root.dataset.theme === 'dark' || (!root.dataset.theme && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          setTheme(isDark ? 'light' : 'dark');
+        });
+      }
+
+      function clearEdgeHighlight() {
+        for (const svg of svgs) {
+          svg.classList.remove('has-focus');
+          svg.querySelectorAll('.edge-connected').forEach(el => el.classList.remove('edge-connected'));
+        }
+      }
+
+      function highlightConnectedEdges(node) {
+        clearEdgeHighlight();
+        const svg = node.closest('.arch-svg');
+        if (!svg) return;
+        const id = node.dataset.nodeId;
+        const connected = [...svg.querySelectorAll('[data-from="' + CSS.escape(id) + '"], [data-to="' + CSS.escape(id) + '"]')]
+          .filter(el => el.dataset.certainty !== 'unverified' && !el.classList.contains('edge-unverified'));
+        if (connected.length > 0) {
+          svg.classList.add('has-focus');
+          connected.forEach(el => el.classList.add('edge-connected'));
+        }
+      }
+
+      function positionPopover(node) {
+        const rect = node.getBoundingClientRect();
+        const vw = root.clientWidth || window.innerWidth;
+        const vh = root.clientHeight || window.innerHeight;
+        const pw = pop.offsetWidth;
+        const ph = pop.offsetHeight;
+        const gap = 10;
+        let top = rect.bottom + gap;
+        if (top + ph > vh - 12 && rect.top - ph - gap >= 12) {
+          top = rect.top - ph - gap;
+        }
+        top = Math.max(12, Math.min(Math.max(12, vh - ph - 12), top));
+        let left = rect.left;
+        if (left + pw > vw - 12) left = rect.right - pw;
+        left = Math.max(12, Math.min(Math.max(12, vw - pw - 12), left));
+        pop.style.top = Math.round(top) + 'px';
+        pop.style.left = Math.round(left) + 'px';
+      }
+
+      function closePopover({ suppress = false, restoreFocus = false } = {}) {
+        clearTimeout(closeTimer);
+        if (!activeNode) return;
+        const prev = activeNode;
+        const wasInsidePop = pop.contains(document.activeElement);
+        activeNode = null;
+        if (suppress) suppressedNode = prev;
+        prev.setAttribute('aria-expanded', 'false');
+        prev.classList.remove('is-active');
+        clearEdgeHighlight();
+        pop.hidden = true;
+        popHover = false;
+        popFocusWithin = false;
+        if (restoreFocus && wasInsidePop) {
+          const prevStage = prev.closest('.svg-stage');
+          const nr = prev.getBoundingClientRect();
+          const vw = root.clientWidth || window.innerWidth;
+          const vh = root.clientHeight || window.innerHeight;
+          const sr = prevStage ? prevStage.getBoundingClientRect() : { left: 0, right: vw, top: 0, bottom: vh };
+          const visL = Math.max(0, sr.left);
+          const visR = Math.min(vw, sr.right);
+          const visT = Math.max(0, sr.top);
+          const visB = Math.min(vh, sr.bottom);
+          const visible2D = visR > visL && visB > visT
+            && nr.right >= visL + 8 && nr.left <= visR - 8
+            && nr.bottom >= visT + 8 && nr.top <= visB - 8;
+          if (!visible2D) {
+            try { prev.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+          }
+          prev.focus({ preventScroll: true });
+        }
+      }
+
+      function openPopover(node) {
+        if (!node || node === suppressedNode) return;
+        if (activeNode === node && !pop.hidden) {
+          positionPopover(node);
+          return;
+        }
+        closePopover();
+        const art = articles.get(node.dataset.nodeId);
+        if (!art) return;
+        activeNode = node;
+        popTitle.textContent = art.querySelector('.idx-title')?.textContent ?? '';
+        const pillSpans = [...art.querySelectorAll('.idx-pill')].map(sp => {
+          const el = document.createElement('span');
+          el.className = 'pop-pill pill-' + (sp.dataset.tone || 'blue');
+          el.textContent = sp.textContent;
+          return el;
+        });
+        popPills.replaceChildren(...pillSpans);
+        popPills.hidden = pillSpans.length === 0;
+        popBody.textContent = art.querySelector('.idx-desc')?.textContent ?? '';
+
+        const controlledLinks = [...art.querySelectorAll('a.cite, a.ref-link')];
+        const citeTotal = controlledLinks.filter(el => el.classList.contains('cite')).length;
+        let citeSeq = 0;
+        const linkRows = controlledLinks.map(srcLink => {
+          const row = document.createElement('div');
+          row.className = 'pop-source-row';
+          const a = document.createElement('a');
+          a.setAttribute('href', srcLink.getAttribute('href') || '');
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          if (srcLink.classList.contains('cite')) {
+            citeSeq += 1;
+            const locText = (srcLink.textContent || '').trim();
+            a.className = 'cite pop-source-link';
+            a.title = locText;
+            a.setAttribute('aria-label', '查看源码：' + locText);
+            a.textContent = citeTotal > 1 ? ('查看源码 ' + citeSeq + ' ↗') : '查看源码 ↗';
+            const loc = document.createElement('span');
+            loc.className = 'pop-source-loc';
+            loc.textContent = locText;
+            row.append(a, loc);
+          } else {
+            const labelText = (srcLink.textContent || '').trim();
+            a.className = 'ref-link pop-source-link';
+            a.title = srcLink.getAttribute('href') || labelText;
+            a.textContent = labelText;
+            row.append(a);
+          }
+          return row;
+        });
+        popSources.replaceChildren(...linkRows);
+        popSources.hidden = linkRows.length === 0;
+
+        node.setAttribute('aria-expanded', 'true');
+        node.classList.add('is-active');
+        highlightConnectedEdges(node);
+        pop.hidden = false;
+        positionPopover(node);
+      }
+
+      function scheduleClose() {
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => {
+          if (!nodeHover && !nodeFocus && !popHover && !popFocusWithin) {
+            closePopover();
+          }
+        }, 260);
+      }
+
+      for (const node of nodes) {
+        node.addEventListener('pointerenter', e => {
+          if (e.pointerType === 'touch' || !hoverCapable()) return;
+          if (activeNode && activeNode !== node && (nodeFocus || popFocusWithin)) return;
+          if (suppressedNode && suppressedNode !== node) suppressedNode = null;
+          nodeHover = true;
+          openPopover(node);
+        });
+        node.addEventListener('pointerleave', e => {
+          if (e.pointerType === 'touch') return;
+          if (suppressedNode === node && document.activeElement !== node) suppressedNode = null;
+          if (activeNode === node) {
+            nodeHover = false;
+            scheduleClose();
+          }
+        });
+        node.addEventListener('focus', () => {
+          if (!hoverCapable()) return;
+          nodeFocus = true;
+          openPopover(node);
+        });
+        node.addEventListener('blur', () => {
+          if (suppressedNode === node) suppressedNode = null;
+          if (activeNode === node) {
+            nodeFocus = false;
+            scheduleClose();
+          }
+        });
+        node.addEventListener('click', e => {
+          e.stopPropagation();
+          if (activeNode === node) {
+            closePopover({ suppress: true });
+          } else {
+            suppressedNode = null;
+            openPopover(node);
+          }
+        });
+        node.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (activeNode === node) {
+              closePopover({ suppress: true });
+            } else {
+              suppressedNode = null;
+              nodeFocus = true;
+              openPopover(node);
+            }
+          } else if (e.key === 'Tab' && !e.shiftKey && activeNode === node && !pop.hidden) {
+            const firstLink = pop.querySelector('a.pop-source-link');
+            if (firstLink) {
+              e.preventDefault();
+              firstLink.focus();
+            }
+          }
+        });
+      }
+
+      pop.addEventListener('pointerenter', () => {
+        popHover = true;
+        clearTimeout(closeTimer);
+      });
+      pop.addEventListener('pointerleave', () => {
+        popHover = false;
+        scheduleClose();
+      });
+      pop.addEventListener('focusin', () => {
+        popFocusWithin = true;
+        clearTimeout(closeTimer);
+      });
+      pop.addEventListener('focusout', e => {
+        popFocusWithin = pop.contains(e.relatedTarget);
+        if (!popFocusWithin) scheduleClose();
+      });
+      pop.addEventListener('keydown', e => {
+        if (e.key === 'Tab' && activeNode) {
+          const links = [...pop.querySelectorAll('a.pop-source-link')];
+          if (!links.length) return;
+          if (e.shiftKey && document.activeElement === links[0]) {
+            e.preventDefault();
+            activeNode.focus();
+          } else if (!e.shiftKey && document.activeElement === links[links.length - 1]) {
+            e.preventDefault();
+            const activePanel = activeNode.closest('.view-panel');
+            const panelNodes = activePanel ? [...activePanel.querySelectorAll('.node[data-node-id]')] : nodes;
+            const nextNode = panelNodes[panelNodes.indexOf(activeNode) + 1] ?? sourceIndex.querySelector('summary');
+            closePopover();
+            if (nextNode) nextNode.focus();
+          }
+        }
+      });
+
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && activeNode) {
+          e.preventDefault();
+          closePopover({ suppress: true, restoreFocus: true });
+        }
+      });
+      document.addEventListener('pointerdown', e => {
+        if (activeNode && !e.target.closest('.node[data-node-id], #node-popover')) {
+          closePopover({ suppress: false });
+        }
+      });
+      window.addEventListener('resize', () => { if (activeNode && !pop.hidden) positionPopover(activeNode); });
+      window.addEventListener('scroll', () => { if (activeNode && !pop.hidden) positionPopover(activeNode); }, { passive: true });
+      for (const stage of stages) {
+        stage.addEventListener('scroll', () => {
+          if (!activeNode || pop.hidden) return;
+          if (activeNode.closest('.svg-stage') === stage) {
+            const nr = activeNode.getBoundingClientRect();
+            const sr = stage.getBoundingClientRect();
+            if (!popFocusWithin && (nr.right < sr.left + 8 || nr.left > sr.right - 8)) {
+              closePopover();
+              return;
+            }
+          }
+          positionPopover(activeNode);
+        }, { passive: true });
+      }
+
+      const layoutMode = shell.dataset.layoutMode === 'responsive' ? 'responsive' : 'tabs';
+      const isResponsive = layoutMode === 'responsive';
+
+      function syncStageScrollState() {
+        for (const p of panels) {
+          const stage = p.querySelector('.svg-stage');
+          if (!stage) continue;
+          if (!p.classList.contains('is-active')) {
+            delete p.dataset.scrollable;
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+            continue;
+          }
+          const scrollable = stage.scrollWidth > stage.clientWidth + 1;
+          if (scrollable) {
+            p.dataset.scrollable = '1';
+            stage.setAttribute('tabindex', '0');
+            stage.setAttribute('role', 'region');
+            stage.setAttribute('aria-label', '可左右滚动查看流程图画布');
+          } else {
+            p.dataset.scrollable = '0';
+            stage.removeAttribute('tabindex');
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-label');
+          }
+        }
+      }
+
+      let lastReportedHeight = 0;
+      let heightRafId = 0;
+      function measureNaturalHeight() {
+        const prevOverflow = root.style.overflow;
+        root.style.overflow = 'hidden';
+        let h = 0;
+        try {
+          syncStageScrollState();
+          h = Math.ceil(shell.getBoundingClientRect().height);
+        } finally {
+          root.style.overflow = prevOverflow;
+          syncStageScrollState();
+        }
+        return h;
+      }
+      function reportHeightNow() {
+        heightRafId = 0;
+        if (isStandalone) return;
+        const h = measureNaturalHeight();
+        if (h > 0 && Math.abs(h - lastReportedHeight) >= 1) {
+          lastReportedHeight = h;
+          window.parent.postMessage({ type: 'rpr-diagram-resize', diagramId, height: h }, '*');
+        }
+      }
+      function scheduleReportHeight() {
+        if (isStandalone) return;
+        if (heightRafId) return;
+        heightRafId = requestAnimationFrame(reportHeightNow);
+      }
+
+      function switchView(targetPanelId) {
+        if (isResponsive) return;
+        closePopover();
+        for (const btn of tabBtns) {
+          const sel = btn.getAttribute('aria-controls') === targetPanelId;
+          btn.classList.toggle('is-selected', sel);
+          btn.setAttribute('aria-selected', String(sel));
+          if (sel) {
+            if (btn.dataset.viewTitle) heroTitle.textContent = btn.dataset.viewTitle;
+            if (btn.dataset.viewSubtitle) heroSubtitle.textContent = btn.dataset.viewSubtitle;
+          }
+        }
+        for (const p of panels) {
+          p.classList.toggle('is-active', p.id === targetPanelId);
+          if (p.id === targetPanelId) {
+            const st = p.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+          }
+        }
+        syncStageScrollState();
+        scheduleReportHeight();
+      }
+
+      let applyResponsiveLayout = null;
+      if (isResponsive) {
+        const responsiveEntries = panels
+          .map(p => ({ panel: p, minWidth: Number(p.dataset.layoutMinWidth || '0') }))
+          .sort((a, b) => a.minWidth - b.minWidth)
+          .map(e => ({ ...e, mq: e.minWidth > 0 ? window.matchMedia('(min-width: ' + e.minWidth + 'px)') : null }));
+
+        applyResponsiveLayout = () => {
+          let chosen = responsiveEntries[0]?.panel || null;
+          for (let i = responsiveEntries.length - 1; i >= 0; i -= 1) {
+            const entry = responsiveEntries[i];
+            if (entry.minWidth === 0 || (entry.mq && entry.mq.matches)) {
+              chosen = entry.panel;
+              break;
+            }
+          }
+          if (!chosen) return;
+          let changed = false;
+          for (const p of panels) {
+            const active = p === chosen;
+            if (p.classList.contains('is-active') !== active) changed = true;
+            p.classList.toggle('is-active', active);
+          }
+          if (changed) {
+            closePopover();
+            const st = chosen.querySelector('.svg-stage');
+            if (st) st.scrollLeft = 0;
+            syncSvgMotion(root.dataset.motion === 'paused');
+          }
+          syncStageScrollState();
+          scheduleReportHeight();
+        };
+
+        for (const entry of responsiveEntries) {
+          if (entry.mq) entry.mq.addEventListener('change', applyResponsiveLayout);
+        }
+        window.addEventListener('resize', applyResponsiveLayout);
+        applyResponsiveLayout();
+      } else {
+        for (const btn of tabBtns) {
+          btn.addEventListener('click', () => switchView(btn.getAttribute('aria-controls')));
+        }
+      }
+
+      function resolvePanelByHash(rawHash) {
+        if (!rawHash || rawHash === '#' || rawHash === '#diagram-source-index') return null;
+        let decoded = rawHash.slice(1);
+        try { decoded = decodeURIComponent(decoded); } catch {}
+        const byId = panels.find(p => p.id === decoded);
+        if (byId) return byId.id;
+        const byView = panels.find(p => p.dataset.viewPanel === decoded);
+        if (byView) return byView.id;
+        if (decoded.startsWith('view-')) {
+          const stripped = decoded.slice(5);
+          const byStripped = panels.find(p => p.dataset.viewPanel === stripped);
+          if (byStripped) return byStripped.id;
+        }
+        return null;
+      }
+
+      function applyLocationHash() {
+        if (location.hash === '#diagram-source-index') {
+          sourceIndex.open = true;
+          syncStageScrollState();
+          scheduleReportHeight();
+          return;
+        }
+        if (isResponsive) return;
+        const targetPanelId = resolvePanelByHash(location.hash);
+        if (targetPanelId) switchView(targetPanelId);
+      }
+      window.addEventListener('hashchange', applyLocationHash);
+      sourceIndex.addEventListener('toggle', () => { syncStageScrollState(); scheduleReportHeight(); });
+      window.addEventListener('resize', () => { syncStageScrollState(); scheduleReportHeight(); });
+
+      applyLocationHash();
+      syncStageScrollState();
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => { syncStageScrollState(); scheduleReportHeight(); }).observe(shell);
+      }
+
+      if (!isStandalone) {
+        window.addEventListener('message', event => {
+          if (event.source !== window.parent) return;
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'rpr-theme-change' && (msg.theme === 'light' || msg.theme === 'dark' || msg.theme === 'system')) {
+            setTheme(msg.theme);
+          } else if (msg.type === 'rpr-view-change' && (msg.view === 'read' || msg.view === 'audit')) {
+            root.dataset.view = msg.view;
+          }
+        });
+        window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => { syncStageScrollState(); scheduleReportHeight(); }).catch(() => {});
+        }
+        reportHeightNow();
+      }
+    })();
+  </script>
+</body>
+</html>

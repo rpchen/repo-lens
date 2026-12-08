@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('repo-lens-color-scheme');
+        if (saved === 'light' || saved === 'dark') {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.content = saved;
+        }
+      } catch {}
+    })();
+  </script>
+  <title>repo-lens — Interactive Gallery | 交互式演示画廊</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --bg: light-dark(#f8fafc, #0b1120);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-soft: light-dark(#f1f5f9, #15223b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --border: light-dark(#e2e8f0, #253451);
+      --accent: light-dark(#1d4ed8, #60a5fa);
+      --accent-soft: light-dark(#eff6ff, #14264a);
+      --accent-border: light-dark(#bfdbfe, #1d4ed8);
+      --shadow: light-dark(0 8px 24px rgba(15, 23, 42, 0.08), 0 12px 32px rgba(0, 0, 0, 0.42));
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 400 16px/1.65 var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .wrap {
+      max-width: 74rem;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3.5rem;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 0.6rem;
+    }
+    .brand-name {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .badge {
+      font: 600 0.75rem/1 var(--font-mono);
+      padding: 0.25rem 0.5rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+    }
+    .nav-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.42rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font: 500 0.875rem/1.2 var(--font-sans);
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-soft); text-decoration: none; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
+
+    .hero {
+      padding: 2rem 0 1.5rem;
+    }
+    .hero h1 {
+      margin: 0 0 0.5rem;
+      font-size: clamp(1.65rem, 3vw, 2.25rem);
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0 0 0.5rem;
+      max-width: 56rem;
+      color: var(--ink-muted);
+    }
+    .hero .en-sub {
+      font-size: 0.95rem;
+    }
+    .install-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+      margin-top: 1.1rem;
+      padding: 0.75rem 1rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .install-strip code {
+      font: 500 0.88rem/1.4 var(--font-mono);
+      color: var(--ink);
+    }
+    .install-strip .hint {
+      font-size: 0.85rem;
+      color: var(--ink-muted);
+    }
+
+    /* Accessible single-row horizontally scrollable tablist (modern-web-guidance tabs) */
+    .gallery-tabs {
+      margin-top: 1.25rem;
+    }
+    .tablist {
+      display: flex;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      border-bottom: 1px solid var(--border);
+      gap: 0.25rem;
+    }
+    .tablist [role="tab"] {
+      position: relative;
+      flex: none;
+      scroll-snap-align: start;
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font: 500 0.92rem/1.4 var(--font-sans);
+      padding: 0.7rem 1rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tablist [role="tab"]:hover {
+      color: var(--ink);
+    }
+    .tablist [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+    }
+    .tablist [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    /* Put visual styling on inner wrapper, never directly on [role="tabpanel"] with hidden="until-found" */
+    .panels {
+      display: grid;
+      margin-top: 1rem;
+    }
+    .panels > [role="tabpanel"] {
+      grid-area: 1 / 1;
+    }
+    .panel-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.9rem 1.15rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .panel-meta h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      line-height: 1.35;
+    }
+    .panel-meta p {
+      margin: 0.2rem 0 0;
+      font-size: 0.875rem;
+      color: var(--ink-muted);
+    }
+    .panel-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .diagram-frame {
+      display: block;
+      width: 100%;
+      min-height: 620px;
+      border: 0;
+      background: var(--surface);
+    }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem;
+      font-size: 0.85rem;
+      color: var(--ink-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-name">repo-lens</span>
+        <span class="badge">v1.0.0 · MIT</span>
+      </div>
+      <nav class="nav-actions" aria-label="Quick links">
+        <a class="btn btn-primary" href="gallery/report-demo.html">完整报告壳示例 / Report Demo ↗</a>
+        <a class="btn" href="https://github.com/rpchen/repo-lens" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <button type="button" id="toggle-theme" class="btn">切至深色 / Dark</button>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>零依赖离线交互架构图 &amp; 源码产品研究画廊</h1>
+      <p>以下 5 类交互图全部由 <code>live-diagram</code> 单文件渲染并通过无头 Chromium 几何校验，零 CDN 外链，支持悬停/键盘浮窗、枚举表、动效暂停与固定提交源码锚点（示例源自公开仓库 <a href="https://github.com/pingdotgg/t3code/commit/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" target="_blank" rel="noopener noreferrer"><code>pingdotgg/t3code @ cba2f06bc</code></a>）。</p>
+      <p class="en-sub">Five zero-dependency, single-file offline interactive HTML diagram types rendered &amp; verified by <code>live-diagram</code>, plus an embedded report shell demo built with <code>repo-product-research</code>.</p>
+      <div class="install-strip">
+        <code>npx skills add rpchen/repo-lens</code>
+        <span class="hint">· Node ≥ 22.4 · Chrome/Edge/Chromium · Python 3</span>
+      </div>
+    </section>
+
+    <section class="gallery-tabs" aria-label="Interactive diagram showcase">
+      <div class="tablist" role="tablist" aria-label="Diagram types">
+        <button type="button" role="tab" id="tab-flow" aria-selected="true" tabindex="0">Flow · 动态架构流</button>
+        <button type="button" role="tab" id="tab-class" aria-selected="false" tabindex="-1">Class · 双语类图</button>
+        <button type="button" role="tab" id="tab-lifecycle" aria-selected="false" tabindex="-1">Lifecycle · 状态机</button>
+        <button type="button" role="tab" id="tab-sequence" aria-selected="false" tabindex="-1">Sequence · 严格时序</button>
+        <button type="button" role="tab" id="tab-scenario" aria-selected="false" tabindex="-1">Scenario · 场景推演</button>
+      </div>
+
+      <div class="panels">
+        <div role="tabpanel" id="panel-flow" aria-labelledby="tab-flow">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div class="panel-meta">
+                <h2>Flow · 多端接入与宿主默认执行主链</h2>
+                <p>二维分域拓扑、多视角切换、可暂停粒子动效与固定 SHA 节点源码浮窗 / Multi-zone architecture flow with motion control &amp; source popovers.</p>
+              </div>
+              <div class="panel-links">
+                <a class="btn" href="gallery/diagrams/flow.html" target="_blank" rel="noopener noreferrer">全屏打开 / Open ↗</a>
+                <a class="btn" href="gallery/report-demo.html#sec-overview">在报告壳中查看 ↗</a>
+              </div>
+            </div>
+            <iframe class="diagram-frame" src="gallery/diagrams/flow.html" title="Flow interactive diagram" data-diagram-id="f1-overview-flow" height="680"></iframe>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-class" aria-labelledby="tab-class" hidden="until-found">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div class="panel-meta">
+                <h2>Class · 编排核心实体与多仓工作树契约类图</h2>
+                <p>保留真实英文代码标识符，悬停/点击显示中文释义、枚举值对照表与源码行段 / Bilingual UML class diagram with enum tables.</p>
+              </div>
+              <div class="panel-links">
+                <a class="btn" href="gallery/diagrams/class.html" target="_blank" rel="noopener noreferrer">全屏打开 / Open ↗</a>
+                <a class="btn" href="gallery/report-demo.html#sec-entities">在报告壳中查看 ↗</a>
+              </div>
+            </div>
+            <iframe class="diagram-frame" data-src="gallery/diagrams/class.html" title="Class interactive diagram" data-diagram-id="f2-orchestration-class" height="680"></iframe>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-lifecycle" aria-labelledby="tab-lifecycle" hidden="until-found">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div class="panel-meta">
+                <h2>Lifecycle · 持久化状态主轴、五类终态与读取期守卫</h2>
+                <p>显式区分 initial / regular / terminal / observation 状态角色与四向自环 / Explicit state roles, guards, and orthogonal axes.</p>
+              </div>
+              <div class="panel-links">
+                <a class="btn" href="gallery/diagrams/lifecycle.html" target="_blank" rel="noopener noreferrer">全屏打开 / Open ↗</a>
+                <a class="btn" href="gallery/report-demo.html#sec-lifecycle">在报告壳中查看 ↗</a>
+              </div>
+            </div>
+            <iframe class="diagram-frame" data-src="gallery/diagrams/lifecycle.html" title="Lifecycle interactive diagram" data-diagram-id="f4-run-lifecycle" height="680"></iframe>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-sequence" aria-labelledby="tab-sequence" hidden="until-found">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div class="panel-meta">
+                <h2>Sequence · T3 Connect 双向互签引导认证与设备审批</h2>
+                <p>泳道生命线、激活条、alt/opt 组合片段与三挂点源码浮窗 / Strict synchronous &amp; async sequence protocol with combined fragments.</p>
+              </div>
+              <div class="panel-links">
+                <a class="btn" href="gallery/diagrams/sequence.html" target="_blank" rel="noopener noreferrer">全屏打开 / Open ↗</a>
+                <a class="btn" href="gallery/report-demo.html#sec-sequence">在报告壳中查看 ↗</a>
+              </div>
+            </div>
+            <iframe class="diagram-frame" data-src="gallery/diagrams/sequence.html" title="Sequence interactive diagram" data-diagram-id="f10-connect-sequence" height="680"></iframe>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-scenario" aria-labelledby="tab-scenario" hidden="until-found">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div class="panel-meta">
+                <h2>Scenario · 跨机 Peer Link 委派、围栏拦截与停止/断链推演</h2>
+                <p>固定列多步因果回放，同步展示跨部件消息与内部状态轨道演进 / Step-by-step causal scenario walkthrough across fixed components.</p>
+              </div>
+              <div class="panel-links">
+                <a class="btn" href="gallery/diagrams/scenario.html" target="_blank" rel="noopener noreferrer">全屏打开 / Open ↗</a>
+                <a class="btn" href="gallery/report-demo.html#sec-scenario">在报告壳中查看 ↗</a>
+              </div>
+            </div>
+            <iframe class="diagram-frame" data-src="gallery/diagrams/scenario.html" title="Scenario interactive diagram" data-diagram-id="f12-peer-delegation-scenario" height="680"></iframe>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>repo-lens · MIT License · Powered by <code>live-diagram</code> &amp; <code>repo-product-research</code></span>
+      <span>Demo diagrams derived from public <code>pingdotgg/t3code @ cba2f06bc</code></span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const STORAGE_KEY = 'repo-lens-color-scheme';
+      const metaScheme = document.querySelector('meta[name="color-scheme"]');
+      const osDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      const themeBtn = document.getElementById('toggle-theme');
+
+      const getSystemScheme = () => (osDarkQuery.matches ? 'dark' : 'light');
+      const getStoredScheme = () => {
+        try {
+          const v = localStorage.getItem(STORAGE_KEY);
+          return v === 'light' || v === 'dark' ? v : null;
+        } catch {
+          return null;
+        }
+      };
+      let activeOverride = getStoredScheme();
+      const getEffectiveScheme = () => activeOverride ?? getSystemScheme();
+
+      function syncTheme() {
+        if (metaScheme) metaScheme.content = activeOverride ?? 'light dark';
+        const effective = getEffectiveScheme();
+        if (themeBtn) {
+          themeBtn.textContent = effective === 'dark' ? '切至浅色 / Light' : '切至深色 / Dark';
+        }
+        const msgTheme = activeOverride ?? 'system';
+        for (const frame of document.querySelectorAll('iframe[data-diagram-id]')) {
+          try {
+            frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: msgTheme }, '*');
+          } catch {}
+        }
+      }
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const target = getEffectiveScheme() === 'dark' ? 'light' : 'dark';
+          const sys = getSystemScheme();
+          activeOverride = target === sys ? null : target;
+          try {
+            if (activeOverride === null) localStorage.removeItem(STORAGE_KEY);
+            else localStorage.setItem(STORAGE_KEY, activeOverride);
+          } catch {}
+          syncTheme();
+        });
+      }
+      osDarkQuery.addEventListener('change', syncTheme);
+      window.addEventListener('storage', e => {
+        if (e.key === STORAGE_KEY) {
+          activeOverride = getStoredScheme();
+          syncTheme();
+        }
+      });
+      syncTheme();
+
+      // Tabs with lazy iframe loading on activation, beforematch support, and roving keyboard navigation
+      const tabs = [...document.querySelectorAll('.tablist [role="tab"]')];
+      const panels = tabs.map(t => document.getElementById(t.id.replace(/^tab-/, 'panel-')));
+
+      function selectTab(index, { focus = false } = {}) {
+        tabs.forEach((tab, i) => {
+          const selected = i === index;
+          tab.setAttribute('aria-selected', String(selected));
+          tab.tabIndex = selected ? 0 : -1;
+          const panel = panels[i];
+          if (panel) {
+            if (selected) {
+              panel.removeAttribute('hidden');
+              const frame = panel.querySelector('iframe[data-src]');
+              if (frame && !frame.getAttribute('src')) {
+                frame.setAttribute('src', frame.dataset.src);
+              }
+            } else {
+              panel.setAttribute('hidden', 'until-found');
+            }
+          }
+        });
+        const activeTab = tabs[index];
+        activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (focus) activeTab.focus();
+      }
+
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => selectTab(index));
+        tab.addEventListener('keydown', e => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            const next = (index + 1) % tabs.length;
+            tabs[next].focus();
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const prev = (index - 1 + tabs.length) % tabs.length;
+            tabs[prev].focus();
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            tabs[0].focus();
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            tabs[tabs.length - 1].focus();
+          } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectTab(index, { focus: true });
+          }
+        });
+      });
+
+      panels.forEach((panel, index) => {
+        if (!panel) return;
+        panel.addEventListener('beforematch', () => selectTab(index));
+      });
+
+      // rpr-* postMessage height & theme sync for embedded interactive iframes
+      const lastHeights = new WeakMap();
+      window.addEventListener('message', event => {
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || !msg.diagramId) return;
+        const frame = [...document.querySelectorAll('iframe[data-diagram-id]')].find(
+          f => f.contentWindow === event.source && f.dataset.diagramId === msg.diagramId,
+        );
+        if (!frame) return;
+        if (msg.type === 'rpr-diagram-resize' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
+          const clamped = Math.max(420, Math.min(2400, Math.ceil(msg.height)));
+          const prev = lastHeights.get(frame) ?? 0;
+          if (Math.abs(clamped - prev) >= 1) {
+            lastHeights.set(frame, clamped);
+            frame.style.height = clamped + 'px';
+          }
+        } else if (msg.type === 'rpr-diagram-ready') {
+          try {
+            frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: activeOverride ?? 'system' }, '*');
+          } catch {}
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
