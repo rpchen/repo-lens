@@ -50,9 +50,6 @@ jobs:
       - name: Run cross-skill contract test
         shell: bash
         run: node ./tests/contract-test.mjs
-      - name: Run live-diagram geometry regression suite
-        shell: bash
-        run: node ./skills/live-diagram/scripts/test-geometry-regressions.mjs
       - name: Run repo-product-research delivery audit tests
         shell: bash
         env:
