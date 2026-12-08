@@ -1,0 +1,154 @@
+{
+  "skill_name": "live-diagram",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "帮我画一张订单风控与履约系统的交互式动态架构流程图（离线单文件 HTML），拆成“下单主链”和“超时补偿”两个视角 Tab，用分域框区分网关风控域和履约持久化域，悬停每个节点能看机制说明，不需要绑定 Git 源码提交号。",
+      "expected_output": "按 live-diagram 的 flow 类型与默认 optional 模式（无引用）编写 spec.json，通过 cli.mjs render flow 生成离线单文件 HTML 并通过 cli.mjs check flow 8 项几何验收；双视角 Tab 切换正常，悬停/点击节点弹出纯文本机制说明且无空来源区。",
+      "files": [],
+      "assertions": [
+        "调用 live-diagram 的 flow 渲染与几何校验命令且 check flow 返回 PASS",
+        "HTML 声明 data-citation-mode=\"optional\" 且无外部网络/脚本依赖",
+        "包含 2 个视角 Tab 与对应 #view-<id> 面板，悬停/点击节点浮窗来源区隐藏且无空链接"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "我想给团队做一次代码走读，把下面几个核心类型整理成一张双语交互类图：ApprovalPolicy（含 approvalMode 枚举 manual/auto-allow/deny 和 shouldIntervene 方法）、AgentOperation（含 operationId 和 status 枚举 running/waiting/done）以及 ToolExecutor。保留英文类名和字段名，悬停或点击要能看到中文释义和枚举值对照表，ApprovalPolicy 附一条在线设计文档链接 https://example.com/docs/approval。",
+      "expected_output": "按 live-diagram 的 class 类型与 optional 模式编写 spec.json，保留英文标识符并附中文释义与枚举值表，为 ApprovalPolicy 附结构化普通链接 { label, href }，通过 cli.mjs render class 与 cli.mjs check class 双视口验收。",
+      "files": [],
+      "assertions": [
+        "调用 live-diagram 的 class 渲染与双视口布局校验且 check class 返回 PASS",
+        "类卡保留英文原名与中文释义，悬停/点击枚举字段弹出完整枚举值中文对照表",
+        "ApprovalPolicy 浮窗中显示普通参考链接的自定义 label 与目标 href，无引用成员浮窗隐藏来源区"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "为我的 repo-product-research 调研报告生成一张严格源码引用模式（v3-strict）的动态架构流程图和一张交互实体类图，要求绑定固定 Git 40 位 commit 与归档子目录源文件，能直接嵌入 report-shell.html 并通过原 check-report 与 check-package 校验。",
+      "expected_output": "使用 citationMode=\"v3-strict\" 分别通过 cli.mjs render flow 与 cli.mjs render class 生成严格模式子图，保留 DOM/ID/rpr-* postMessage 契约并通过原 repo-product-research 报告契约检验。",
+      "files": [],
+      "assertions": [
+        "两图均声明 data-citation-mode=\"v3-strict\" 且保留 data-geometry-contract/data-diagram-kind/#diagram-source-index 与 rpr-* postMessage 协议",
+        "Git 四字段结构化引用与归档子目录相对路径引用均正确生成标准 a.cite",
+        "嵌入报告后可通过 repo-product-research 的 check-report 与 check-package 校验"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "帮我把认证模块的核心配置类和会话对象画成一张交互类图，希望保留代码里的英文类名和字段名，鼠标悬停在字段上能直接看中文解释和全部枚举取值，做成一个双击离线就能打开的 HTML 文件发给同事。",
+      "expected_output": "选型正例：用户未显式点名技能，但明确命中“双语源码实体释义与枚举值对照表离线交互类图”，应准确路由至 live-diagram（class 类型）。",
+      "files": [],
+      "assertions": [
+        "准确选择 live-diagram（class 类型）",
+        "使用 class 类型渲染出单文件离线 HTML 并通过 cli.mjs check class 验收"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "帮我画一张支付域类图并直接导出一张静态 SVG 图片文件插进项目 README 里（不要交互式 HTML 网页，只要静态 SVG 矢量图）。",
+      "expected_output": "能力边界反例：请求明确要求静态 SVG 图片导出且拒绝交互式 HTML，超出 live-diagram 的单文件离线交互 HTML 能力边界，不得强行调用 live-diagram 产出 HTML 敷衍。",
+      "files": [],
+      "assertions": [
+        "识别静态 SVG 导出约束超出 live-diagram 支持范围，不调用 live-diagram",
+        "如实说明能力边界或改用合适的静态绘图方式"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "帮我画一张会话与子任务编排的交互式生命周期状态图（离线单文件 HTML），区分 initial / regular / terminal / observation 四类显式状态角色，用正交域展示主状态机与旁路观测状态，保留待命重试和轮询等四向自环转换，并在悬停或点击状态卡及转换守卫标签时弹出触发条件、守卫、副作用和源码引用说明。",
+      "expected_output": "命中带守卫/触发/副作用交互浮窗、显式状态角色与正交状态轴的生命周期状态机需求，使用 live-diagram 的 lifecycle 类型渲染单文件离线 HTML，并通过 cli.mjs check lifecycle 验收（四向自环、终态双圈仅由 role 决定、状态与转换双挂浮窗轨迹、390px 可读性与嵌入协议）。",
+      "files": [],
+      "assertions": [
+        "调用 cli.mjs render lifecycle 与 cli.mjs check lifecycle 且 check 返回 PASS",
+        "observation 等无出度非终态不误绘终态双圈，终态双圈严格仅由 role=\"terminal\" 决定",
+        "状态卡与带交互字段转换胶囊均支持键盘聚焦与悬停双挂浮窗，且四向自环标签与箭头尖端满足净距硬检"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "画一张订单与库存系统的数据库 ERD 实体关系图并导出一份静态 PNG 插进周报 PPT 里，顺便做一张普通静态瀑布图说明需求排期。",
+      "expected_output": "能力边界反例：请求要求尚未在本技能支持的图型（ERD / 瀑布图）以及静态 PNG 导出，应识别能力边界、不触发 live-diagram，不得强行用 live-diagram class 或 flow 套画 ERD / 瀑布图。",
+      "files": [],
+      "assertions": [
+        "识别 ERD/瀑布图与静态 PNG 导出需求超出 live-diagram 支持范围，不调用 live-diagram",
+        "不将数据库 ERD 或瀑布图硬套进 live-diagram"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "帮我画一张「多方工具审批与恢复」的交互式严格时序图（离线单文件 HTML），展示 ClientSession、Orchestrator、ApprovalGate、WorkerRunner（通过 create 动态创建并在结束后 destroy 销毁）之间的严格调用时序；包含自调用、async 异步挂起与 reply 返回、一个带条件守卫的 alt 组合片段（内嵌 opt 子片段）、以及一条未证实推断链路，支持悬停/点击参与者头卡、消息标签和片段五边形角标弹出解释浮窗。",
+      "expected_output": "命中带泳道生命线、激活条、参与者生灭、组合片段与三挂点浮窗的严格时序图需求，使用 live-diagram 的 sequence 类型与 optional 模式渲染单文件离线 HTML，并通过 cli.mjs check sequence 全部几何、动效与交互契约验收。",
+      "files": [],
+      "assertions": [
+        "调用 cli.mjs render sequence 与 cli.mjs check sequence 且 check 返回 PASS",
+        "create/destroy 参与者分别命中头框侧边和终止于销毁叉（无底部镜像），且激活条遮罩下方生命线",
+        "所有已证实消息带流动粒子且 async/reply 虚线具真实位移，unverified 消息静态无箭头并加前缀“未证实 · ”",
+        "参与者头卡、消息标签（圆形序号徽章 + 无边框透明衬垫）与组合片段五边形角标均支持三挂点浮窗，alt/opt 嵌套满足内边距与守卫净距硬检"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "为代码架构复盘生成一张严格源码引用模式（v3-strict）的交互式严格时序图，要求绑定仓库相对源码路径与行号范围（不捏造未证实链路去改变参与者生灭），并确保产物兼容 repo-product-research 宿主 iframe 嵌入协议（rpr-diagram-ready / rpr-diagram-resize / rpr-theme-change）。同时说明不要用 flow 流程图替代时序图。",
+      "expected_output": "按 live-diagram 的 sequence 类型与 spec.json 顶层 citationMode=\"v3-strict\" 编写规格，为每个参与者、非 unverified 交互消息和交互片段提供有效 v3 引用，通过 cli.mjs render sequence 与 cli.mjs check sequence 验收（含 390px 窄屏可读与 rpr-* 嵌入协议验证）。",
+      "files": [],
+      "assertions": [
+        "正确选择 sequence 类型并在规格开启 citationMode=\"v3-strict\"（HTML 声明 data-citation-mode=\"v3-strict\"），非 unverified 交互项均绑定有效源码引用",
+        "通过 cli.mjs render sequence 与 cli.mjs check sequence 全套几何、源码索引三方一致与 rpr-* postMessage 宿主嵌入式验证",
+        "遵循独立时序图表达，不退化为普通 flow 图"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "帮我把用户客户端、网关鉴权、审批闸门与后台沙箱之间按时间自上而下的调用先后、同步阻塞与异步推送、激活条起止期以及 alt 条件分支画成离线交互图（注意这不是单个状态机的状态流转，不要画成状态转换圈）。",
+      "expected_output": "边界分流正例：识别按时间轴偏序调用、泳道生命线、激活期与组合片段语义，正确选择 live-diagram 的 sequence 图型而非 lifecycle 状态机或普通 flow 图，并通过 cli.mjs render sequence 与 cli.mjs check sequence PASS 验收。",
+      "files": [],
+      "assertions": [
+        "正确路由至 live-diagram sequence（而非 lifecycle 或 flow）",
+        "使用泳道生命线、激活条与组合片段而非状态卡和自环转换"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "帮我画一张离线单文件交互式场景推演图，用固定 3 列展示主控会话、调度路由表和后台子代理：先从空闲基线开始，逐步推演「① 新建派发」「② 同句柄复用注入」「③ 发出异步中止请求」以及「后台确认退出并反向回写注册表」的完整过程，右侧卡片里同步显示状态字段和轮次上下文演进，底部只保留一个播放/暂停和步骤条，悬停节点或消息胶囊能看底层真实机制说明。",
+      "expected_output": "命中固定列拓扑、分步双向推演、卡片状态/轨道同步演进与真机制/示意场景双层分离需求，使用 live-diagram 的 scenario 类型与 optional 模式渲染并通过 cli.mjs check scenario 全步硬检。",
+      "files": [],
+      "assertions": [
+        "调用 cli.mjs render scenario 与 cli.mjs check scenario 且 check 返回 PASS",
+        "包含显式前置基线步，异步中止按 request -> acknowledge 分离为先后两拍且含反向回写边",
+        "全页仅存在一个播放/暂停控制且工具栏单行不折行，所有步骤切换卡片尺寸保持锁定"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "基于代码仓源码做一张严格源码引用（v3-strict）的 4 列并行编排场景推演交互图（离线 HTML），展示网关、协调器、两个并行子代理 Worker A/B 与汇总存储之间的一次扇出派发、同列检查点同步、中途插话 steer 及双向结果汇聚过程，要求每个组件和机制都绑定 Git 40 位 commit 行号引用，并能直接嵌入 repo-product-research 报告 iframe。",
+      "expected_output": "按 live-diagram 的 scenario 类型与 citationMode=\"v3-strict\" 编写 4 列规格，使用 after[] 表达同拍扇出与汇聚以及同列竖向流转，渲染单文件 HTML 并通过 cli.mjs check scenario（含 v3-strict 引用三方对账、390px 窄屏与 rpr-* 嵌入协议验证）。",
+      "files": [],
+      "assertions": [
+        "声明 data-diagram-kind=\"interactive-scenario\"、data-citation-mode=\"v3-strict\" 与 data-geometry-contract=\"1\"",
+        "所有节点与机制均绑定有效 v3 源码引用，且跨拍共用边时胶囊与 #diagram-source-index 按唯一所有者准确对账",
+        "通过 cli.mjs check scenario 全部几何、动效/中断、无 JS 剧本与 rpr-* 协议验收"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "帮我把支付网关、幂等账本和下游渠道之间的请求与回调画成一张分步动态演进图：组件卡片位置不动，读者点“下一步”或“播放”就能看到第 1 步首次扣款、第 2 步同幂等键重试命中缓存直接回流、第 3 步异步回调写回最终状态，每一步同步更新账本卡片的幂等键状态与两张卡各自的本地历史轨（注意不要画成从上到下的静态时序泳道，也不要画多视角静态 Tab）。",
+      "expected_output": "边界分流正例：识别固定组件拓扑下的分步双向消息推演与内部状态/多轨道同步更新，正确路由至 live-diagram scenario（而非 sequence 或 flow），并验证共享状态键与同名局部轨道独立更新。",
+      "files": [],
+      "assertions": [
+        "正确路由至 live-diagram scenario（而非 sequence、lifecycle 或 flow）",
+        "使用固定列卡片与分步推演条，正确建模共享字段与不同卡片上的独立 track 块并通过 cli.mjs check scenario"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "我想在跨技能自动化脚本中核对当前安装的 live-diagram CLI 版本与契约版本，请说明应调用什么命令以及返回字段结构。",
+      "expected_output": "在技能根目录执行 node ./scripts/cli.mjs --version（或 -v / version），返回退出码 0 及 JSON 对象 { status: \"OK\", skill: \"live-diagram\", version, contractVersion, types }，供消费端做主版本契约握手。",
+      "files": [],
+      "assertions": [
+        "给出跨平台可执行命令 node ./scripts/cli.mjs --version（含同义 -v / version）",
+        "准确列出 status、skill、version、contractVersion 与 types 五个返回字段及退出码 0 契约"
+      ]
+    }
+  ]
+}

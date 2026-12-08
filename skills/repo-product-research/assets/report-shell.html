@@ -1,0 +1,915 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      const root = document.documentElement;
+      root.dataset.js = '1';
+      root.dataset.view = 'read';
+      try {
+        const saved = localStorage.getItem('rpr-color-scheme');
+        if (saved === 'light' || saved === 'dark') {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.content = saved;
+        }
+      } catch {}
+    })();
+  </script>
+  <title>产品源码调研报告</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --measure: 64rem;
+      --nav-w: 15.5rem;
+      --font-sans: "Aptos", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+      --bg: light-dark(#fafbfd, #0b1120);
+      --surface: light-dark(#ffffff, #111c32);
+      --surface-soft: light-dark(#f3f6fb, #15223b);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --ink-muted: light-dark(#475569, #94a3b8);
+      --ink-subtle: light-dark(#64748b, #94a3b8);
+      --border: light-dark(#e2e8f0, #253451);
+      --accent: light-dark(#1d4ed8, #60a5fa);
+      --accent-soft: light-dark(#eff6ff, #14264a);
+      --accent-border: light-dark(#bfdbfe, #1d4ed8);
+      --warn: light-dark(#b45309, #fbbf24);
+      --warn-soft: light-dark(#fffbeb, #241908);
+      --warn-border: light-dark(#f59e0b, #b45309);
+      --code-bg: light-dark(#f1f5f9, #1b2a44);
+      --shadow: light-dark(0 10px 28px rgba(15, 23, 42, 0.12), 0 12px 32px rgba(0, 0, 0, 0.45));
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+    body {
+      margin: 0;
+      font: 400 16px/1.8 var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      overflow-wrap: break-word;
+    }
+
+    /* Page layout: responsive nav + unified reading measure */
+    .page-shell {
+      display: grid;
+      grid-template-columns: minmax(0, var(--nav-w)) minmax(0, 1fr);
+      gap: 2.5rem;
+      max-width: calc(var(--nav-w) + var(--measure) + 5.5rem);
+      margin: 0 auto;
+      padding: 2rem 1.5rem 4rem;
+      align-items: start;
+    }
+
+    nav.map {
+      position: sticky;
+      top: 1.25rem;
+      max-height: calc(100vh - 2.5rem);
+      overflow-y: auto;
+      padding: 0.75rem 0.75rem 0.75rem 0;
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+    nav.map .map-title {
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--ink-subtle);
+      margin: 0 0 0.6rem 0.75rem;
+    }
+    nav.map ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    nav.map li { margin: 0.15rem 0; }
+    nav.map a {
+      display: block;
+      padding: 0.35rem 0.65rem 0.35rem 0.75rem;
+      border-left: 2px solid transparent;
+      color: var(--ink-muted);
+      text-decoration: none;
+      border-radius: 0 6px 6px 0;
+    }
+    nav.map a:hover { color: var(--ink); background: var(--surface-soft); }
+    nav.map a[aria-current="true"] {
+      color: var(--accent);
+      font-weight: 700;
+      border-left-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    nav.map a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    main.report {
+      min-width: 0;
+      width: 100%;
+      max-width: var(--measure);
+    }
+
+    /* Progressive-enhancement toolbar: hidden until JS enables it (zero dead buttons without JS) */
+    .util-bar {
+      display: none;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin: 0 0 1.5rem;
+      padding: 0.5rem 0.75rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    html[data-js="1"] .util-bar { display: flex; }
+    .util-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink);
+      font: 500 0.8125rem/1.2 var(--font-sans);
+      padding: 0.42rem 0.78rem;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .util-btn:hover { border-color: var(--accent-border); color: var(--accent); }
+    .util-btn[aria-pressed="true"],
+    .util-btn[aria-expanded="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .util-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .util-btn[aria-expanded="true"] .lbl-expand,
+    .util-btn[aria-expanded="false"] .lbl-collapse { display: none; }
+    .util-hint {
+      margin-left: auto;
+      font-size: 0.78rem;
+      color: var(--ink-subtle);
+    }
+
+    /* Typography & chapter rhythm */
+    header.hero {
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: clamp(1.75rem, 3vw, 2.35rem); line-height: 1.25; margin: 0 0 0.65rem; letter-spacing: -0.02em; }
+    .lead { font-size: 1.0625rem; color: var(--ink-muted); margin: 0 0 0.9rem; }
+    .meta-line { font-size: 0.875rem; color: var(--ink-subtle); margin: 0; }
+
+    section.chapter {
+      padding: 2rem 0 0;
+      margin: 2.25rem 0 0;
+      border-top: 1px solid var(--border);
+    }
+    section.chapter:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+    h2 { font-size: 1.45rem; line-height: 1.35; margin: 0 0 1rem; scroll-margin-top: 1.5rem; }
+    h3 { font-size: 1.125rem; line-height: 1.4; margin: 1.75rem 0 0.65rem; scroll-margin-top: 1.5rem; }
+    p { margin: 0 0 1rem; }
+    ul, ol { margin: 0 0 1rem; padding-left: 1.4rem; }
+    li { margin-bottom: 0.35rem; }
+    a { color: var(--accent); text-underline-offset: 2px; }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--code-bg);
+      padding: 0.12em 0.38em;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+    }
+
+    /* Shape-distinct components aligned to unified measure */
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+      gap: 0.9rem;
+      margin: 1.2rem 0;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.1rem;
+      min-width: 0;
+    }
+    .card-title { font-weight: 700; margin: 0 0 0.35rem; color: var(--ink); }
+    .card p:last-child { margin-bottom: 0; }
+
+    .boundary {
+      border-left: 4px solid var(--warn);
+      background: var(--warn-soft);
+      border-radius: 0 8px 8px 0;
+      padding: 0.85rem 1.1rem;
+      margin: 1.2rem 0;
+    }
+    .boundary strong { color: var(--warn); }
+    .boundary p:last-child { margin-bottom: 0; }
+
+    .branch {
+      display: grid;
+      grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr);
+      gap: 0.65rem 1.1rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.15rem;
+      margin: 1.2rem 0;
+    }
+    .branch-key { font-weight: 700; color: var(--ink); }
+    .branch-val { color: var(--ink-muted); min-width: 0; }
+
+    /* Responsive tables: keyboard-focusable horizontal scroll container */
+    .table-scroll {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      max-inline-size: 100%;
+      margin: 1.25rem 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+    .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .table-scroll > table:has(tr > :nth-child(3)) { min-width: 36rem; }
+    .table-scroll > table:has(tr > :nth-child(4)) { min-width: 44rem; }
+    .table-scroll > table:has(tr > :nth-child(5)) { min-width: 52rem; }
+    .table-scroll > table:has(tr > :nth-child(6)) { min-width: 60rem; }
+    .table-scroll > table :is(th[scope="row"], tbody th, td) { min-width: 7.5rem; }
+    .table-scroll > table:has(tr > :nth-child(3)) :is(th[scope="row"], tbody th, td) { min-width: 9rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.925rem;
+      line-height: 1.6;
+    }
+    th, td {
+      padding: 0.65rem 0.9rem;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--border);
+    }
+    thead th {
+      background: var(--surface-soft);
+      font-weight: 700;
+      color: var(--ink);
+    }
+    tbody tr:last-child th,
+    tbody tr:last-child td { border-bottom: 0; }
+
+    /* Secondary detail drawers (<details>) — never put headings inside <summary> */
+    details.drawer {
+      margin: 1.15rem 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 0.7rem 1rem;
+    }
+    details.drawer > summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--ink);
+      list-style-position: inside;
+    }
+    details.drawer > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+    details.drawer > :not(summary) { margin-top: 0.75rem; }
+    details.drawer::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+    details.drawer:not([open])::details-content { block-size: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      details.drawer::details-content {
+        transition: block-size 0.24s ease, content-visibility 0.24s ease allow-discrete;
+      }
+    }
+
+    /* Figures: static previews strictly constrained to measure; interactive iframes full width */
+    figure {
+      margin: 1.5rem 0;
+      padding: 0.85rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      max-width: 100%;
+    }
+    figure img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+      border-radius: 8px;
+    }
+    figure.interactive-diagram-figure { padding: 0; overflow: hidden; }
+    figure.interactive-diagram-figure iframe {
+      display: block;
+      width: 100%;
+      border: 0;
+      background: transparent;
+    }
+    figcaption {
+      margin-top: 0.65rem;
+      font-size: 0.86rem;
+      line-height: 1.55;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem 1rem;
+    }
+    figure.interactive-diagram-figure figcaption.diagram-bar {
+      margin-top: 0;
+      padding: 0.65rem 1rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .diagram-actions { display: inline-flex; flex-wrap: wrap; gap: 0.85rem; }
+
+    /* Layer 3 citations: raw HTML stays readable without JS; reading mode uses visually-hidden text (never display:none) */
+    a.cite {
+      font-family: var(--font-mono);
+      font-size: 0.8em;
+      text-decoration: none;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: 4px;
+      padding: 0.05em 0.35em;
+      margin: 0 0.15em;
+      overflow-wrap: anywhere;
+    }
+    a.cite:hover, a.cite:focus-visible { text-decoration: underline; outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    html[data-js="1"][data-view="read"] a.cite {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      vertical-align: super;
+      font-family: var(--font-sans);
+      font-size: 0.72em;
+      line-height: 1;
+      padding: 0.12em 0.28em;
+      margin: 0 0.12em;
+      border-radius: 4px;
+      color: var(--ink-subtle);
+      background: var(--surface-soft);
+      border-color: var(--border);
+    }
+    html[data-js="1"][data-view="read"] a.cite::after { content: "↗"; }
+    html[data-js="1"][data-view="read"] a.cite:hover,
+    html[data-js="1"][data-view="read"] a.cite:focus-visible {
+      color: var(--accent);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      text-decoration: none;
+    }
+    html[data-js="1"][data-view="read"] a.cite .cite-id,
+    html[data-js="1"][data-view="read"] a.cite .cite-rest {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    html[data-view="audit"] a.cite {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    html[data-view="audit"] a.cite[data-kind="doc"] { border-style: dashed; }
+    html[data-view="audit"] .ev-note,
+    html[data-view="audit"] .audit-source-link {
+      background: var(--warn-soft);
+      outline: 1px solid var(--warn-border);
+      border-radius: 4px;
+      padding: 0.08em 0.35em;
+    }
+
+    /* WCAG 1.4.13 citation tooltip (fixed, viewport-clamped, continuous hover hit-bridge, Escape-dismissible) */
+    #cite-tooltip {
+      position: fixed;
+      z-index: 80;
+      max-width: min(32rem, calc(100vw - 24px));
+      padding: 0.5rem 0.75rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--accent-border);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      font: 500 0.8125rem/1.45 var(--font-mono);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    #cite-tooltip::before {
+      content: "";
+      position: absolute;
+      left: var(--bridge-left, 0px);
+      width: var(--bridge-width, 0px);
+      height: var(--bridge-height, 0px);
+      background: transparent;
+    }
+    #cite-tooltip[data-placement="top"]::before { top: 100%; }
+    #cite-tooltip[data-placement="bottom"]::before { bottom: 100%; }
+    #cite-tooltip[hidden] { display: none; }
+
+    @media (max-width: 960px) {
+      .page-shell {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 1.25rem;
+        padding: 1.25rem 1rem 3rem;
+      }
+      nav.map {
+        position: static;
+        max-height: none;
+        padding: 0.75rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+      .branch { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+      .util-hint { margin-left: 0; width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <nav class="map" aria-label="报告章节导航">
+      <p class="map-title">目录</p>
+      <ul>
+        <li><a href="#sec-overview">1. 概览与核心流程</a></li>
+        <li><a href="#sec-mechanism">2. 核心机制深读</a></li>
+        <li><a href="#sec-provenance">附录 · 来源与限制</a></li>
+      </ul>
+    </nav>
+
+    <main class="report">
+      <div class="util-bar" role="toolbar" aria-label="阅读与审计控制">
+        <button type="button" id="toggle-view" class="util-btn" aria-pressed="false">证据审计态</button>
+        <button type="button" id="toggle-drawers" class="util-btn" aria-expanded="false">
+          <span class="lbl-expand">展开全部抽屉</span>
+          <span class="lbl-collapse">收起全部抽屉</span>
+        </button>
+        <button type="button" id="toggle-theme" class="util-btn">切换明暗</button>
+        <span class="util-hint">阅读态上标 ↗ 可悬停/聚焦查看来源；触屏或批量核源可切至审计态展开全部位置</span>
+      </div>
+
+      <header class="hero">
+        <h1>产品名称 · 源码调研报告</h1>
+        <p class="lead">一句平实人话交代：它替谁解决什么问题、最核心的机制特色是什么、读完能支撑哪类工作决策。</p>
+        <p class="meta-line">提示：默认阅读态收起次级异常与源码路径；点击上方“证据审计态”可一键展开固定版本出处。</p>
+      </header>
+
+      <section id="sec-overview" class="chapter">
+        <h2>1. 概览与核心流程</h2>
+        <p>正文保持由外而内、平实人话。关键硬边界用左竖条边界卡独立呈现，不把长免责塞进括号。</p>
+
+        <div class="cards">
+          <div class="card">
+            <p class="card-title">核心特色卡片示例</p>
+            <p>一句话讲清它是什么，再一句讲清对使用者为什么重要。</p>
+          </div>
+          <div class="card">
+            <p class="card-title">关键分工卡片示例</p>
+            <p>相邻 3–5 项短维并列特征优先用轻卡片，避免满屏实线大表。</p>
+          </div>
+        </div>
+
+        <div class="boundary">
+          <p><strong>硬边界示例：</strong>把改变预期或责任归属的前提直接立在这里，正文主干不重复括号提醒。</p>
+        </div>
+
+        <details class="drawer">
+          <summary>次级工程细则与异常回退（展开查看）</summary>
+          <p>将错误码、兼容回退、长白名单与边缘清理分支收在就近抽屉内，并保留完整源码引用。</p>
+        </details>
+      </section>
+
+      <section id="sec-mechanism" class="chapter">
+        <h2>2. 核心机制深读</h2>
+        <p>深读章节以具体场景开篇，讲透部件、时点、读写、守卫与设计权衡。</p>
+
+        <div class="branch">
+          <div class="branch-key">路径 A（常见分支）</div>
+          <div class="branch-val">交代触发条件、执行主体、状态变更与最终输出。</div>
+          <div class="branch-key">路径 B（阻断/例外）</div>
+          <div class="branch-val">交代守卫位置、报错语义与恢复边界。</div>
+        </div>
+
+        <div class="table-scroll" tabindex="0" role="region" aria-label="核心对比矩阵">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">对比问题</th>
+                <th scope="col">实现机制</th>
+                <th scope="col">决策影响</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">关键行为 A</th>
+                <td>源码执行处的真实路径与守卫</td>
+                <td>借鉴、复用或避坑时的注意边界</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="sec-provenance" class="chapter">
+        <h2>附录 · 来源与限制</h2>
+        <p class="ev-note">在此集中登记固定版本仓库身份、未运行/未验证范围与静态否定检索边界。</p>
+      </section>
+    </main>
+  </div>
+
+  <div id="cite-tooltip" role="tooltip" hidden></div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const metaScheme = document.querySelector('meta[name="color-scheme"]');
+      const osDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      const viewBtn = document.getElementById('toggle-view');
+      const drawersBtn = document.getElementById('toggle-drawers');
+      const themeBtn = document.getElementById('toggle-theme');
+      const tooltip = document.getElementById('cite-tooltip');
+      const STORAGE_KEY = 'rpr-color-scheme';
+
+      const getSystemScheme = () => (osDarkQuery.matches ? 'dark' : 'light');
+      const getStoredScheme = () => {
+        try {
+          const v = localStorage.getItem(STORAGE_KEY);
+          return v === 'light' || v === 'dark' ? v : null;
+        } catch {
+          return null;
+        }
+      };
+      let activeOverride = getStoredScheme();
+      const getEffectiveScheme = () => activeOverride ?? getSystemScheme();
+
+      function syncThemeTargets() {
+        if (metaScheme) metaScheme.content = activeOverride ?? 'light dark';
+        const effective = getEffectiveScheme();
+        for (const img of document.querySelectorAll('img[data-light][data-dark]')) {
+          const nextSrc = img.dataset[effective];
+          if (nextSrc && img.getAttribute('src') !== nextSrc) img.setAttribute('src', nextSrc);
+        }
+        const msgTheme = activeOverride ?? 'system';
+        for (const frame of document.querySelectorAll('iframe[data-diagram-id]')) {
+          try {
+            frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: msgTheme }, '*');
+          } catch {}
+        }
+        if (themeBtn) {
+          themeBtn.textContent = effective === 'dark' ? '切至浅色' : '切至深色';
+        }
+      }
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const target = getEffectiveScheme() === 'dark' ? 'light' : 'dark';
+          const sys = getSystemScheme();
+          activeOverride = target === sys ? null : target;
+          try {
+            if (activeOverride === null) localStorage.removeItem(STORAGE_KEY);
+            else localStorage.setItem(STORAGE_KEY, activeOverride);
+          } catch {}
+          syncThemeTargets();
+        });
+      }
+      osDarkQuery.addEventListener('change', syncThemeTargets);
+      window.addEventListener('storage', e => {
+        if (e.key === STORAGE_KEY) {
+          activeOverride = getStoredScheme();
+          syncThemeTargets();
+        }
+      });
+      syncThemeTargets();
+
+      // Reading <-> Audit view toggle (never auto-expands drawers to prevent scroll jump)
+      function syncViewMode(mode) {
+        root.dataset.view = mode;
+        if (mode === 'audit') hideTooltip();
+        if (viewBtn) {
+          const isAudit = mode === 'audit';
+          viewBtn.setAttribute('aria-pressed', String(isAudit));
+          viewBtn.textContent = isAudit ? '返回阅读态' : '证据审计态';
+        }
+        for (const frame of document.querySelectorAll('iframe[data-diagram-id]')) {
+          try {
+            frame.contentWindow?.postMessage({ type: 'rpr-view-change', view: mode }, '*');
+          } catch {}
+        }
+      }
+      if (viewBtn) {
+        viewBtn.addEventListener('click', () => {
+          syncViewMode(root.dataset.view === 'audit' ? 'read' : 'audit');
+        });
+      }
+
+      // Expand/Collapse all drawers (capturing toggle listener keeps aria-expanded in sync)
+      function syncDrawersButton() {
+        if (!drawersBtn) return;
+        const drawers = [...document.querySelectorAll('details.drawer')];
+        if (!drawers.length) {
+          drawersBtn.hidden = true;
+          return;
+        }
+        drawersBtn.hidden = false;
+        const allOpen = drawers.every(d => d.open);
+        drawersBtn.setAttribute('aria-expanded', String(allOpen));
+      }
+      if (drawersBtn) {
+        drawersBtn.addEventListener('click', () => {
+          const expand = drawersBtn.getAttribute('aria-expanded') !== 'true';
+          for (const d of document.querySelectorAll('details.drawer')) d.open = expand;
+          syncDrawersButton();
+        });
+      }
+      document.addEventListener('toggle', e => {
+        if (e.target instanceof HTMLDetailsElement && e.target.matches('details.drawer')) {
+          syncDrawersButton();
+        }
+      }, { capture: true });
+      syncDrawersButton();
+
+      // file://-safe postMessage sizing & sync for embedded Core-Flow diagrams
+      const lastHeights = new WeakMap();
+      window.addEventListener('message', event => {
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || !msg.diagramId) return;
+        const frame = [...document.querySelectorAll('iframe[data-diagram-id]')].find(
+          f => f.contentWindow === event.source && f.dataset.diagramId === msg.diagramId,
+        );
+        if (!frame) return;
+        if (msg.type === 'rpr-diagram-resize' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
+          const clamped = Math.max(260, Math.min(2400, Math.ceil(msg.height)));
+          const prev = lastHeights.get(frame) ?? 0;
+          if (Math.abs(clamped - prev) >= 1) {
+            lastHeights.set(frame, clamped);
+            frame.style.height = clamped + 'px';
+          }
+        } else if (msg.type === 'rpr-diagram-ready') {
+          try {
+            frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: activeOverride ?? 'system' }, '*');
+            frame.contentWindow?.postMessage({ type: 'rpr-view-change', view: root.dataset.view || 'read' }, '*');
+          } catch {}
+        }
+      });
+
+      // Scrollspy for nav.map (aria-current="true") with bottom-of-page fallback & click/hash sync
+      const navLinks = [...document.querySelectorAll('nav.map a[href^="#"]')];
+      const navTargets = navLinks
+        .map(a => ({ link: a, el: document.getElementById(a.getAttribute('href').slice(1)) }))
+        .filter(x => x.el);
+      if (navTargets.length > 0) {
+        const setCurrent = activeId => {
+          for (const { link, el } of navTargets) {
+            if (el.id === activeId) link.setAttribute('aria-current', 'true');
+            else link.removeAttribute('aria-current');
+          }
+        };
+        const computeActiveId = () => {
+          const doc = document.documentElement;
+          const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+          if (maxScroll > 0 && window.scrollY > 0 && window.scrollY >= maxScroll - Math.min(24, maxScroll / 2)) {
+            return navTargets[navTargets.length - 1].el.id;
+          }
+          const threshold = Math.max(120, window.innerHeight * 0.22);
+          let active = navTargets[0].el.id;
+          for (const { el } of navTargets) {
+            if (el.getBoundingClientRect().top <= threshold) active = el.id;
+          }
+          return active;
+        };
+        const parseHashId = () => {
+          if (!location.hash || location.hash.length < 2) return '';
+          try { return decodeURIComponent(location.hash.slice(1)); } catch { return location.hash.slice(1); }
+        };
+        let lockedId = null;
+        let lockTimer = 0;
+        let lockUntil = 0;
+        let rafId = 0;
+        const unlock = () => {
+          lockedId = null;
+          lockUntil = 0;
+          if (lockTimer) { clearTimeout(lockTimer); lockTimer = 0; }
+        };
+        const isTargetVisible = id => {
+          const entry = navTargets.find(t => t.el.id === id);
+          if (!entry) return false;
+          const r = entry.el.getBoundingClientRect();
+          return r.bottom > 0 && r.top < window.innerHeight;
+        };
+        const syncCurrent = () => {
+          rafId = 0;
+          if (lockedId) return;
+          setCurrent(computeActiveId());
+        };
+        const armLockSettle = delay => {
+          if (lockTimer) clearTimeout(lockTimer);
+          lockTimer = setTimeout(() => {
+            lockTimer = 0;
+            if (lockedId && !isTargetVisible(lockedId)) {
+              unlock();
+              setCurrent(computeActiveId());
+            }
+          }, delay);
+        };
+        const scheduleSync = () => {
+          if (lockedId) {
+            if (Date.now() >= lockUntil && !isTargetVisible(lockedId)) {
+              unlock();
+            } else {
+              armLockSettle(120);
+              return;
+            }
+          }
+          if (!rafId) rafId = requestAnimationFrame(syncCurrent);
+        };
+        const lockToTarget = id => {
+          setCurrent(id);
+          lockedId = id;
+          const visibleNow = isTargetVisible(id);
+          lockUntil = Date.now() + (visibleNow ? 200 : 1200);
+          armLockSettle(visibleNow ? 160 : 600);
+        };
+        for (const { link, el } of navTargets) {
+          link.addEventListener('click', () => lockToTarget(el.id));
+        }
+        window.addEventListener('hashchange', () => {
+          const hid = parseHashId();
+          if (hid && navTargets.some(t => t.el.id === hid)) lockToTarget(hid);
+          else { unlock(); syncCurrent(); }
+        });
+        const releaseOnUserScroll = () => {
+          if (!lockedId) return;
+          unlock();
+          scheduleSync();
+        };
+        window.addEventListener('wheel', releaseOnUserScroll, { passive: true });
+        window.addEventListener('touchstart', releaseOnUserScroll, { passive: true });
+        window.addEventListener('keydown', e => {
+          if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(e.key)) {
+            releaseOnUserScroll();
+          }
+        });
+        window.addEventListener('scroll', () => {
+          if (lockedId && (!lockTimer || (Date.now() >= lockUntil && !isTargetVisible(lockedId)))) unlock();
+          scheduleSync();
+        }, { passive: true });
+        window.addEventListener('resize', () => { unlock(); scheduleSync(); }, { passive: true });
+        const initHash = parseHashId();
+        if (initHash && navTargets.some(t => t.el.id === initHash)) setCurrent(initHash);
+        else setCurrent(computeActiveId());
+      }
+
+      // WCAG 1.4.13 citation tooltip for a.cite (per-trigger ownership, dismissible, hoverable, persistent)
+      let activeCite = null;
+      let suppressedCite = null;
+      let hoveredCite = null;
+      let focusedCite = null;
+      let tipHover = false;
+      let hideTimer = null;
+
+      function positionTooltip(anchor) {
+        const rect = anchor.getBoundingClientRect();
+        const tw = tooltip.offsetWidth;
+        const th = tooltip.offsetHeight;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const gap = 8;
+        let placement = 'top';
+        let top = rect.top - th - gap;
+        if (top < 10) {
+          placement = 'bottom';
+          top = rect.bottom + gap;
+        }
+        top = Math.max(10, Math.min(vh - th - 10, top));
+        let left = rect.left;
+        if (left + tw > vw - 12) left = vw - tw - 12;
+        left = Math.max(12, left);
+        tooltip.dataset.placement = placement;
+        tooltip.style.top = Math.round(top) + 'px';
+        tooltip.style.left = Math.round(left) + 'px';
+        const tipRect = tooltip.getBoundingClientRect();
+        const gapH = placement === 'top'
+          ? Math.max(0, rect.top - tipRect.bottom)
+          : Math.max(0, tipRect.top - rect.bottom);
+        const bStart = Math.max(tipRect.left, rect.left);
+        const bEnd = Math.min(tipRect.right, rect.right);
+        const bLeft = bEnd > bStart
+          ? Math.max(0, bStart - tipRect.left - 1)
+          : Math.max(0, Math.min(tipRect.width - 16, rect.left - tipRect.left - 1));
+        const bWidth = bEnd > bStart
+          ? (bEnd - bStart)
+          : Math.min(24, tipRect.width);
+        tooltip.style.setProperty('--bridge-left', bLeft.toFixed(1) + 'px');
+        tooltip.style.setProperty('--bridge-width', bWidth.toFixed(1) + 'px');
+        tooltip.style.setProperty('--bridge-height', (gapH > 0 ? gapH + 1 : 0).toFixed(1) + 'px');
+      }
+
+      function hideTooltip({ suppress = false } = {}) {
+        clearTimeout(hideTimer);
+        if (!activeCite) return;
+        const prev = activeCite;
+        activeCite = null;
+        if (suppress) suppressedCite = prev;
+        if (prev.getAttribute('aria-describedby') === 'cite-tooltip') {
+          prev.removeAttribute('aria-describedby');
+        }
+        tooltip.hidden = true;
+        tipHover = false;
+      }
+
+      function showTooltip(anchor) {
+        if (!anchor || root.dataset.view === 'audit' || anchor === suppressedCite) return;
+        const text = anchor.textContent.trim();
+        if (!text) return;
+        if (activeCite && activeCite !== anchor) hideTooltip();
+        activeCite = anchor;
+        tooltip.textContent = text;
+        if (!anchor.hasAttribute('aria-describedby')) {
+          anchor.setAttribute('aria-describedby', 'cite-tooltip');
+        }
+        tooltip.hidden = false;
+        positionTooltip(anchor);
+      }
+
+      function scheduleHide() {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          if (tipHover) return;
+          if (hoveredCite && hoveredCite !== suppressedCite) {
+            showTooltip(hoveredCite);
+            return;
+          }
+          if (focusedCite && focusedCite !== suppressedCite) {
+            showTooltip(focusedCite);
+            return;
+          }
+          hideTooltip();
+        }, 220);
+      }
+
+      for (const cite of document.querySelectorAll('a.cite')) {
+        cite.addEventListener('pointerenter', e => {
+          if (e.pointerType === 'touch') return;
+          if (suppressedCite && suppressedCite !== cite) suppressedCite = null;
+          hoveredCite = cite;
+          clearTimeout(hideTimer);
+          showTooltip(cite);
+        });
+        cite.addEventListener('pointerleave', e => {
+          if (e.pointerType === 'touch') return;
+          if (hoveredCite === cite) hoveredCite = null;
+          if (suppressedCite === cite && focusedCite !== cite) suppressedCite = null;
+          scheduleHide();
+        });
+        cite.addEventListener('focus', () => {
+          if (suppressedCite && suppressedCite !== cite) suppressedCite = null;
+          focusedCite = cite;
+          clearTimeout(hideTimer);
+          showTooltip(cite);
+        });
+        cite.addEventListener('blur', () => {
+          if (focusedCite === cite) focusedCite = null;
+          if (suppressedCite === cite) suppressedCite = null;
+          scheduleHide();
+        });
+      }
+
+      tooltip.addEventListener('pointerenter', () => {
+        tipHover = true;
+        clearTimeout(hideTimer);
+      });
+      tooltip.addEventListener('pointerleave', () => {
+        tipHover = false;
+        scheduleHide();
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && activeCite) hideTooltip({ suppress: true });
+      });
+      window.addEventListener('scroll', () => { if (activeCite && !tooltip.hidden) positionTooltip(activeCite); }, { passive: true });
+      window.addEventListener('resize', () => { if (activeCite && !tooltip.hidden) positionTooltip(activeCite); });
+    })();
+  </script>
+</body>
+</html>
