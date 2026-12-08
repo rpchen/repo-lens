@@ -81,17 +81,28 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
-function readSkillFrontmatterVersion(skillMdPath) {
+function readSkillFrontmatter(skillMdPath) {
   const text = readFileSync(skillMdPath, 'utf8');
   const m = /^---\n([\s\S]*?)\n---/.exec(text);
   assert.ok(m, `Missing YAML frontmatter in ${relative(ROOT, skillMdPath)}`);
-  const ver = /^\s*version:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1]);
-  assert.ok(ver, `Missing version field in ${relative(ROOT, skillMdPath)}`);
-  return ver[1].trim();
+  const name = /^\s*name:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1]);
+  const desc = /^\s*description:\s*(.+)$/m.exec(m[1]);
+  assert.ok(name, `Missing name field in ${relative(ROOT, skillMdPath)}`);
+  assert.ok(desc && desc[1].trim().length > 0, `Missing description field in ${relative(ROOT, skillMdPath)}`);
+  return { name: name[1].trim(), description: desc[1].trim() };
 }
 
 // 1. CLI Version Handshake & Type Registry
-await runCase('1.1 live-diagram cli --version / -v / version schema & types parity', () => {
+await runCase('1.1 live-diagram cli --version / -v / version schema, types & CONTRACT.md parity', () => {
+  const ldMeta = readSkillFrontmatter(resolve(LIVE_DIAGRAM_DIR, 'SKILL.md'));
+  const rprMeta = readSkillFrontmatter(resolve(RPR_DIR, 'SKILL.md'));
+  assert.equal(ldMeta.name, 'live-diagram');
+  assert.equal(rprMeta.name, 'repo-product-research');
+
+  const contractDoc = readFileSync(resolve(ROOT, 'CONTRACT.md'), 'utf8');
+  const docContractVer = /`contractVersion:\s*([^`]+)`/.exec(contractDoc);
+  assert.ok(docContractVer, 'Missing `contractVersion: ...` declaration in CONTRACT.md');
+
   const typesRun = spawnSync(process.execPath, [LIVE_DIAGRAM_CLI, 'types'], { encoding: 'utf8', timeout: 5000 });
   assert.equal(typesRun.status, 0, `cli.mjs types failed: ${typesRun.stderr}`);
   const typesPayload = JSON.parse(typesRun.stdout);
@@ -110,11 +121,9 @@ await runCase('1.1 live-diagram cli --version / -v / version schema & types pari
     assert.ok(isValidSemVer2(payload.version), `Invalid skill version: ${payload.version}`);
     assert.ok(isValidSemVer2(payload.contractVersion), `Invalid contractVersion: ${payload.contractVersion}`);
     assert.equal(payload.contractVersion.split('.')[0], '1', `Expected major 1 contractVersion, got ${payload.contractVersion}`);
+    assert.equal(payload.contractVersion, docContractVer[1].trim(), `cli.mjs contractVersion != CONTRACT.md (${docContractVer[1].trim()})`);
     assert.deepEqual(payload.types, EXPECTED_TYPES);
     assert.deepEqual(payload.types, registryTypes);
-
-    const skillMdVersion = readSkillFrontmatterVersion(resolve(LIVE_DIAGRAM_DIR, 'SKILL.md'));
-    assert.equal(payload.version, skillMdVersion, `cli.mjs version (${payload.version}) != SKILL.md version (${skillMdVersion})`);
   }
 
   const extraArg = spawnSync(process.execPath, [LIVE_DIAGRAM_CLI, '--version', 'extra'], { encoding: 'utf8', timeout: 5000 });
