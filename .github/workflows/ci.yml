@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  contract-and-static:
+    name: Contract & Static Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Windows is blocking for v1; Linux/macOS start non-blocking while cross-OS baselines stabilize.
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify live-diagram CLI handshake
+        shell: bash
+        run: node ./skills/live-diagram/scripts/cli.mjs --version
+      - name: Run cross-skill contract test
+        shell: bash
+        run: node ./tests/contract-test.mjs
+      - name: Run live-diagram geometry regression suite
+        shell: bash
+        run: node ./skills/live-diagram/scripts/test-geometry-regressions.mjs
+      - name: Run repo-product-research delivery audit tests
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          python ./skills/repo-product-research/scripts/test-delivery-audit.py \
+            --work-dir "$RUNNER_TEMP_DIR/rpr-audit-work" \
+            --output "$RUNNER_TEMP_DIR/rpr-audit-result.json"
+
+  browser-smoke:
+    name: Headless Chromium Smoke (${{ matrix.os }})
+    needs: contract-and-static
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Windows is blocking for v1; Linux/macOS font metric baselines start non-blocking.
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify all 5 bundled gallery diagrams
+        shell: bash
+        run: |
+          for t in flow class lifecycle sequence scenario; do
+            echo "=== Checking gallery diagram: $t ==="
+            node ./skills/live-diagram/scripts/cli.mjs check "$t" "./docs/gallery/diagrams/${t}.html"
+          done
+      - name: Verify bundled 5-diagram report shell demo
+        shell: bash
+        run: node ./skills/repo-product-research/scripts/check-report-browser.mjs ./docs/gallery/report-demo.html
+      - name: Run live-diagram CLI & browser integration suite (Windows blocking)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: node ./skills/live-diagram/scripts/test-live-diagram.mjs
