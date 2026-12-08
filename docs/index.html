@@ -183,13 +183,14 @@
       border-block-end: 3px solid var(--accent);
     }
 
-    /* Put visual styling on inner wrapper, never directly on [role="tabpanel"] with hidden="until-found" */
+    /* Put visual styling on inner wrapper, never directly on [role="tabpanel"] with hidden="until-found".
+       Keep normal block flow (never stack in grid-area: 1/1) so hidden="until-found" panels collapse to 0px
+       and never intercept pointer events over the active panel. */
     .panels {
-      display: grid;
       margin-top: 1rem;
     }
-    .panels > [role="tabpanel"] {
-      grid-area: 1 / 1;
+    .panels > [role="tabpanel"][hidden] {
+      pointer-events: none;
     }
     .panel-card {
       background: var(--surface);
