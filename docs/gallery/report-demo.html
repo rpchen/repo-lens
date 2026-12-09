@@ -465,9 +465,10 @@
     <main class="report">
       <div class="util-bar" role="toolbar" aria-label="阅读与审计控制">
         <button type="button" id="toggle-view" class="util-btn" aria-pressed="false">证据审计态</button>
-        <button type="button" id="toggle-drawers" class="util-btn" aria-expanded="false">
+        <button type="button" id="toggle-drawers" class="util-btn" aria-expanded="false" data-diagram-drawers title="一并展开或收起正文抽屉与内嵌图的节点说明和源码索引">
           <span class="lbl-expand">展开全部抽屉</span>
           <span class="lbl-collapse">收起全部抽屉</span>
+          <span class="drawer-count"></span>
         </button>
         <button type="button" id="toggle-theme" class="util-btn">切换明暗</button>
         <span class="util-hint">阅读态上标 ↗ 可悬停/聚焦查看源码位置；点「证据审计态」可一键展开固定提交出处</span>
@@ -476,7 +477,7 @@
       <header class="hero">
         <h1>T3 Code（<code>cba2f06bc</code>）· 五类交互图报告壳示例</h1>
         <p class="lead">本页由 <code>repo-product-research</code> 内置阅读壳与 <code>live-diagram</code> 五类单文件交互图离线装配而成，所有源码锚点均指向公开仓库 <code>pingdotgg/t3code</code> 的固定提交 <code>cba2f06bc</code>。</p>
-        <p class="meta-line">提示：右上角切换「证据审计态」与「深浅色主题」会通过 <code>rpr-theme-change</code> / <code>rpr-view-change</code> 协议实时同步到下方全部 5 个内嵌交互图；<a href="../index.html">返回画廊首页 ↗</a></p>
+        <p class="meta-line">提示：顶部切换「证据审计态」、「展开全部抽屉」与「深浅色主题」会通过 <code>rpr-theme-change</code> / <code>rpr-view-change</code> / <code>rpr-drawers-change</code> 协议实时同步到下方全部 5 个内嵌交互图；<a href="../index.html">返回画廊首页 ↗</a></p>
       </header>
 
       <section id="sec-overview" class="chapter">
@@ -569,7 +570,7 @@
         <div class="boundary">
           <p><strong>公开来源声明：</strong>本示例页中 5 幅交互图与 5 条正文锚点均基于公开开源仓库 <a href="https://github.com/pingdotgg/t3code/commit/cba2f06bc7fcaf14eb6a43754a03415ba9652c5f" target="_blank" rel="noopener noreferrer"><code>pingdotgg/t3code @ cba2f06bc</code></a> 的静态源码分析生成，仅作 <code>repo-lens</code> 报告壳与五类图型联动的交互演示，不代表上游项目官方立场。</p>
         </div>
-        <p class="ev-note">五幅内嵌子图均已通过 <code>live-diagram v1.6.0</code> 对应图型的无头 Chromium 几何与协议校验；本示例页经 <code>check-report-browser.mjs</code> 完成桌面（1440×900）与移动（390×844）双视口机械验收。</p>
+        <p class="ev-note">五幅内嵌子图均已通过 <code>live-diagram v1.6.1</code> 对应图型的无头 Chromium 几何与协议校验；本示例页经 <code>check-report-browser.mjs</code> 完成桌面（1440×900）与移动（390×844）双视口机械验收。</p>
       </section>
     </main>
   </div>
@@ -583,6 +584,7 @@
       const osDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
       const viewBtn = document.getElementById('toggle-view');
       const drawersBtn = document.getElementById('toggle-drawers');
+      const drawerCount = drawersBtn?.querySelector('.drawer-count');
       const themeBtn = document.getElementById('toggle-theme');
       const tooltip = document.getElementById('cite-tooltip');
       const STORAGE_KEY = 'rpr-color-scheme';
@@ -659,22 +661,31 @@
         });
       }
 
-      // Expand/Collapse all drawers (capturing toggle listener keeps aria-expanded in sync)
+      let allDrawersExpanded = false;
       function syncDrawersButton() {
         if (!drawersBtn) return;
         const drawers = [...document.querySelectorAll('details.drawer')];
-        if (!drawers.length) {
-          drawersBtn.hidden = true;
-          return;
+        const hasDiagrams = Boolean(document.querySelector('iframe[data-diagram-id]'));
+        drawersBtn.hidden = !drawers.length && !hasDiagrams;
+        const openCount = drawers.filter(d => d.open).length;
+        if (drawerCount) {
+          const label = hasDiagrams ? '正文 ' : '';
+          drawerCount.textContent = drawers.length ? ' (' + label + openCount + '/' + drawers.length + ')' : '';
         }
-        drawersBtn.hidden = false;
-        const allOpen = drawers.every(d => d.open);
+        const allOpen = openCount === drawers.length && (hasDiagrams ? allDrawersExpanded : drawers.length > 0);
         drawersBtn.setAttribute('aria-expanded', String(allOpen));
+      }
+      function sendDrawersState(frame, open) {
+        try {
+          frame.contentWindow?.postMessage({ type: 'rpr-drawers-change', open }, '*');
+        } catch {}
       }
       if (drawersBtn) {
         drawersBtn.addEventListener('click', () => {
           const expand = drawersBtn.getAttribute('aria-expanded') !== 'true';
+          allDrawersExpanded = expand;
           for (const d of document.querySelectorAll('details.drawer')) d.open = expand;
+          for (const frame of document.querySelectorAll('iframe[data-diagram-id]')) sendDrawersState(frame, expand);
           syncDrawersButton();
         });
       }
@@ -702,6 +713,7 @@
             frame.style.height = clamped + 'px';
           }
         } else if (msg.type === 'rpr-diagram-ready') {
+          if (allDrawersExpanded) sendDrawersState(frame, true);
           try {
             frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: activeOverride ?? 'system' }, '*');
             frame.contentWindow?.postMessage({ type: 'rpr-view-change', view: root.dataset.view || 'read' }, '*');

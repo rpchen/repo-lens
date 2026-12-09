@@ -18,7 +18,7 @@ This document defines the stable interface contract between the two companion sk
 {
   "status": "OK",
   "skill": "live-diagram",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "contractVersion": "1.0.0",
   "types": ["flow", "class", "lifecycle", "sequence", "scenario"]
 }
@@ -64,8 +64,9 @@ Offline `file://`-safe communication between a parent report (`report-shell.html
 | `rpr-diagram-resize` | Child `iframe` → Parent | Reports content height updates after tab switch, step change, or `#diagram-source-index` toggle |
 | `rpr-theme-change` | Parent → Child `iframe` | Syncs light/dark theme (`theme: 'light' \| 'dark'`) and audit state (`view: 'read' \| 'audit'`) |
 | `rpr-view-change` | Parent ↔ Child `iframe` | Coordinates view switching / deep-link `#view-<id>` synchronization |
+| `rpr-drawers-change` | Parent → Child `iframe` | Syncs the report toolbar "Expand/Collapse all drawers" state (`open: boolean`) with each embedded `#diagram-source-index` drawer and triggers `rpr-diagram-resize` (`live-diagram >= 1.6.1`; backward-compatible within `contractVersion 1.x`) |
 
-Parent listeners MUST bind `event.source === iframe.contentWindow` and match `diagramId` so multi-diagram pages remain isolated even under `file://` (`origin === "null"`).
+Parent listeners MUST bind `event.source === iframe.contentWindow` and match `diagramId`, while child listeners MUST validate `event.source === window.parent` (and `typeof open === "boolean"` for `rpr-drawers-change`) so multi-diagram pages remain isolated even under `file://` (`origin === "null"`).
 
 ---
 
