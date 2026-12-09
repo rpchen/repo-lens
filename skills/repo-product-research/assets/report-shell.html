@@ -462,9 +462,10 @@
     <main class="report">
       <div class="util-bar" role="toolbar" aria-label="阅读与审计控制">
         <button type="button" id="toggle-view" class="util-btn" aria-pressed="false">证据审计态</button>
-        <button type="button" id="toggle-drawers" class="util-btn" aria-expanded="false">
+        <button type="button" id="toggle-drawers" class="util-btn" aria-expanded="false" data-diagram-drawers title="一并展开或收起正文抽屉与内嵌图的节点说明和源码索引">
           <span class="lbl-expand">展开全部抽屉</span>
           <span class="lbl-collapse">收起全部抽屉</span>
+          <span class="drawer-count"></span>
         </button>
         <button type="button" id="toggle-theme" class="util-btn">切换明暗</button>
         <span class="util-hint">阅读态上标 ↗ 可悬停/聚焦查看来源；触屏或批量核源可切至审计态展开全部位置</span>
@@ -548,6 +549,7 @@
       const osDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
       const viewBtn = document.getElementById('toggle-view');
       const drawersBtn = document.getElementById('toggle-drawers');
+      const drawerCount = drawersBtn?.querySelector('.drawer-count');
       const themeBtn = document.getElementById('toggle-theme');
       const tooltip = document.getElementById('cite-tooltip');
       const STORAGE_KEY = 'rpr-color-scheme';
@@ -624,22 +626,31 @@
         });
       }
 
-      // Expand/Collapse all drawers (capturing toggle listener keeps aria-expanded in sync)
+      let allDrawersExpanded = false;
       function syncDrawersButton() {
         if (!drawersBtn) return;
         const drawers = [...document.querySelectorAll('details.drawer')];
-        if (!drawers.length) {
-          drawersBtn.hidden = true;
-          return;
+        const hasDiagrams = Boolean(document.querySelector('iframe[data-diagram-id]'));
+        drawersBtn.hidden = !drawers.length && !hasDiagrams;
+        const openCount = drawers.filter(d => d.open).length;
+        if (drawerCount) {
+          const label = hasDiagrams ? '正文 ' : '';
+          drawerCount.textContent = drawers.length ? ' (' + label + openCount + '/' + drawers.length + ')' : '';
         }
-        drawersBtn.hidden = false;
-        const allOpen = drawers.every(d => d.open);
+        const allOpen = openCount === drawers.length && (hasDiagrams ? allDrawersExpanded : drawers.length > 0);
         drawersBtn.setAttribute('aria-expanded', String(allOpen));
+      }
+      function sendDrawersState(frame, open) {
+        try {
+          frame.contentWindow?.postMessage({ type: 'rpr-drawers-change', open }, '*');
+        } catch {}
       }
       if (drawersBtn) {
         drawersBtn.addEventListener('click', () => {
           const expand = drawersBtn.getAttribute('aria-expanded') !== 'true';
+          allDrawersExpanded = expand;
           for (const d of document.querySelectorAll('details.drawer')) d.open = expand;
+          for (const frame of document.querySelectorAll('iframe[data-diagram-id]')) sendDrawersState(frame, expand);
           syncDrawersButton();
         });
       }
@@ -667,6 +678,7 @@
             frame.style.height = clamped + 'px';
           }
         } else if (msg.type === 'rpr-diagram-ready') {
+          if (allDrawersExpanded) sendDrawersState(frame, true);
           try {
             frame.contentWindow?.postMessage({ type: 'rpr-theme-change', theme: activeOverride ?? 'system' }, '*');
             frame.contentWindow?.postMessage({ type: 'rpr-view-change', view: root.dataset.view || 'read' }, '*');

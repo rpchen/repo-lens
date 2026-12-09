@@ -1471,10 +1471,36 @@ try {
         viewBtn.click();
         citeA.blur();
 
-        // 5. Toggle drawers -> opens all & aria-expanded=true
-        drawersBtn.click();
+        // 5. Verify the bulk button and native summary update the same count.
+        const drawerCount = drawersBtn.querySelector('.drawer-count');
+        const drawerSummary = drawer.querySelector('summary');
+        const drawerContent = drawer.querySelector('p');
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const changeDrawer = async control => {
+          const toggled = new Promise(resolve => drawer.addEventListener('toggle', resolve, { once: true }));
+          control.click();
+          await toggled;
+          return drawerCount?.textContent.trim();
+        };
+        const closedHeight = drawer.getBoundingClientRect().height;
+        const countStates = [drawerCount?.textContent.trim()];
+        countStates.push(await changeDrawer(drawersBtn));
         const drawersOpenOk = drawer.open && drawersBtn.getAttribute('aria-expanded') === 'true';
-        drawersBtn.click();
+        const openRect = drawer.getBoundingClientRect();
+        const contentRect = drawerContent.getBoundingClientRect();
+        const reducedOpeningOk = reducedMotion && openRect.height > closedHeight
+          && contentRect.height > 0 && contentRect.bottom <= openRect.bottom + 1
+          && getComputedStyle(drawer, '::details-content').transitionDuration === '0s';
+        countStates.push(await changeDrawer(drawersBtn));
+        const drawersClosedOk = !drawer.open && drawersBtn.getAttribute('aria-expanded') === 'false';
+        const reducedLayoutOk = reducedOpeningOk
+          && Math.abs(drawer.getBoundingClientRect().height - closedHeight) <= 1;
+        countStates.push(await changeDrawer(drawerSummary));
+        const singleOpenOk = drawer.open && drawersBtn.getAttribute('aria-expanded') === 'false';
+        countStates.push(await changeDrawer(drawerSummary));
+        const singleClosedOk = !drawer.open && drawersBtn.getAttribute('aria-expanded') === 'false';
+        const drawerCountOk = countStates.join(' ') === '(正文 0/1) (正文 1/1) (正文 0/1) (正文 1/1) (正文 0/1)'
+          && drawersClosedOk && singleOpenOk && singleClosedOk;
 
         // 6. M4: Blocked localStorage + theme toggle + rpr-diagram-ready handshake preserves activeOverride
         const origGet = Storage.prototype.getItem;
@@ -1513,13 +1539,21 @@ try {
           hoverBridgeClosesAfterLeave,
           auditModeOk,
           drawersOpenOk,
+          drawerCountOk,
+          countStates,
+          reducedLayoutOk,
           themeSwapped: srcBefore !== srcAfter,
           blockedStorageReadyOk,
         };
       })()`;
 
       const desktopProbe = await evalInBrowser(shellFile, probeExpr, { viewport: { width: 1440, height: 900 } });
-      const mobileProbe = await evalInBrowser(shellFile, probeExpr, { viewport: { width: 390, height: 844 } });
+      const mobileProbe = await evalInBrowser(shellFile, probeExpr, {
+        viewport: { width: 390, height: 844 },
+        beforeNavigate: (session, sessionId) => session.send('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+        }, sessionId),
+      });
       const nativeMouseBridgeProbe = await evalInBrowser(shellFile, '', {
           viewport: { width: 1440, height: 900 },
           run: async (session, sessionId) => {
@@ -1612,7 +1646,7 @@ try {
       const checkProbe = p => Boolean(
         p && !p.overflow && p.imgFits && p.barVisible && p.tipOpenOnFocus && p.tipClosedOnEsc
         && p.dualCiteCleared && p.hoverBridgeStaysOpen && p.hoverBridgeClosesAfterLeave
-        && p.auditModeOk && p.drawersOpenOk && p.themeSwapped && p.blockedStorageReadyOk,
+        && p.auditModeOk && p.drawersOpenOk && p.drawerCountOk && p.themeSwapped && p.blockedStorageReadyOk,
       );
       const checkBridgeCase = c => Boolean(
         c && c.placement === c.expectedPlacement && c.opened && c.citeInnerHitsAnchor && c.adjHitsButton
@@ -1622,7 +1656,8 @@ try {
       results.push({
         name: 'P18: assets/report-shell.html passes delivery-audit.py, 1440px/390px browser checks & top/bottom CDP tooltip bridge without blocking clicks (M3/M4/R2#4/R3#3)',
         kind: 'positive',
-        passed: rawNoJsSafe && auditBase.status === 0 && auditBaseJson?.status === 'PASS' && checkProbe(desktopProbe) && checkProbe(mobileProbe) && nativeBridgeOk,
+        passed: rawNoJsSafe && auditBase.status === 0 && auditBaseJson?.status === 'PASS'
+          && checkProbe(desktopProbe) && checkProbe(mobileProbe) && mobileProbe.reducedLayoutOk && nativeBridgeOk,
         detail: { rawNoJsSafe, auditBaseStatus: auditBaseJson?.status, desktopProbe, mobileProbe, nativeMouseBridgeProbe },
       });
     }
@@ -3745,6 +3780,72 @@ try {
         && observations.slice(1, 4).every(p => p.scrollWidth > p.clientWidth + 1 && p.rootFits)
         && observations[1].js === '1' && observations.slice(2, 4).every(p => p.js === null),
       detail: { exit: fit.exit, observations, violations: fit.violations },
+    });
+
+    const linkedReport = makeReport('linked-drawers', figure(near), [near]);
+    const linkedCheck = runCase(linkedReport, 0);
+    const secondFigure = figure(one).replace(' src="' + one.href + '"', ' src="about:blank" data-late-src="' + one.href + '"');
+    const linkedBody = figure(near) + secondFigure;
+    const insertFigures = html => html.replace('</section>', linkedBody + '</section>');
+    const diagramsOnly = shell.replace(/<details class="drawer">[\s\S]*?<\/details>/, '');
+    const lateReportPath = resolve(pkg, 'linked-drawers-late.html');
+    const diagramsOnlyPath = resolve(pkg, 'linked-drawers-no-body.html');
+    const noDrawersPath = resolve(pkg, 'linked-drawers-empty.html');
+    writeFileSync(lateReportPath, insertFigures(shell), 'utf8');
+    writeFileSync(diagramsOnlyPath, insertFigures(diagramsOnly), 'utf8');
+    writeFileSync(noDrawersPath, diagramsOnly, 'utf8');
+    const probeLinkedDrawers = async (path, width, height, withBody) => {
+      const outcome = await evalInBrowser(path, `(async () => {
+        const [first, late] = document.querySelectorAll('iframe[data-diagram-id]');
+        const [bodyDrawer] = document.querySelectorAll('details.drawer');
+        const button = document.getElementById('toggle-drawers');
+        const index = frame => frame.contentDocument?.getElementById('diagram-source-index');
+        const fitted = frame => {
+          const shell = frame.contentDocument?.querySelector('.diagram-shell');
+          if (!shell) return false;
+          const expected = Math.max(260, Math.min(2400, Math.ceil(shell.getBoundingClientRect().height)));
+          return Math.abs(frame.getBoundingClientRect().height - expected) <= 4;
+        };
+        const waitFor = async test => {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            if (test()) return true;
+            await new Promise(resolve => setTimeout(resolve, 30));
+          }
+          return false;
+        };
+        const ready = await waitFor(() => index(first) && fitted(first));
+        if (!ready) return { ready };
+        const initialHeight = first.getBoundingClientRect().height;
+        const initial = !button.hidden && button.getAttribute('aria-expanded') === 'false'
+          && !index(first).open && !index(late) && !bodyDrawer?.open;
+        button.click();
+        const opened = await waitFor(() => index(first).open && fitted(first)
+          && first.getBoundingClientRect().height > initialHeight)
+          && button.getAttribute('aria-expanded') === 'true'
+          && (bodyDrawer ? bodyDrawer.open : !${withBody});
+        late.src = late.dataset.lateSrc;
+        const lateOpened = await waitFor(() => index(late)?.open && fitted(late));
+        button.click();
+        const closed = await waitFor(() => !index(first).open && !index(late)?.open
+          && fitted(first) && fitted(late) && Math.abs(first.getBoundingClientRect().height - initialHeight) <= 4)
+          && button.getAttribute('aria-expanded') === 'false' && !bodyDrawer?.open;
+        return { ready, bodyPresent: Boolean(bodyDrawer), initial, opened, lateOpened, closed,
+          initialHeight, restoredHeight: first.getBoundingClientRect().height };
+      })()`, { viewport: { width, height }, evalTimeoutMs: 15000 });
+      return { width, height, withBody, ...outcome };
+    };
+    const linkedProbes = [
+      await probeLinkedDrawers(lateReportPath, 1440, 900, true),
+      await probeLinkedDrawers(lateReportPath, 390, 844, true),
+      await probeLinkedDrawers(diagramsOnlyPath, 390, 844, false),
+    ];
+    const emptyHidden = await evalInBrowser(noDrawersPath, "document.getElementById('toggle-drawers').hidden");
+    results.push({
+      name: 'P33: bundled shell toggles body and diagram drawers at both widths, including a late frame and an iframe-only report',
+      kind: 'positive',
+      passed: linkedCheck.passed && emptyHidden === true && linkedProbes.every(probe => probe.ready
+        && probe.bodyPresent === probe.withBody && probe.initial && probe.opened && probe.lateOpened && probe.closed),
+      detail: { exit: linkedCheck.exit, violations: linkedCheck.violations, linkedProbes, emptyHidden },
     });
 
     const old = storeAsset('old-padding', 'flow', near.id, scenarioReplace(near.html,

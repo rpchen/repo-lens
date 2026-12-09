@@ -23,6 +23,7 @@ import {
   readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync,
   existsSync, readdirSync, linkSync, cpSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, resolve, join, parse, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -198,6 +199,170 @@ function record(name, passed, detail = {}) {
   results.push({ name, passed: Boolean(passed), detail });
 }
 
+async function recordEmbeddedDrawers(type, htmlPath) {
+  const hostPath = join(workRoot, 'drawers-' + type + '.html');
+  writeFileSync(hostPath, `<!doctype html><title>Embedded drawers</title>
+    <iframe id="diagram" style="width:960px;height:480px;border:0"></iframe>
+    <iframe id="peer" srcdoc="<title>Peer</title>" hidden></iframe>
+    <script>
+      window.drawerHeights = [];
+      const diagram = document.getElementById('diagram');
+      window.addEventListener('message', event => {
+        if (event.source === diagram.contentWindow && event.data?.type === 'rpr-diagram-resize') {
+          window.drawerHeights.push(event.data.height);
+          diagram.style.height = Math.max(260, Math.min(2400, event.data.height)) + 'px';
+        }
+      });
+      diagram.src = ${JSON.stringify(pathToFileURL(htmlPath).href)};
+    </script>`, 'utf8');
+  const detail = await evalInBrowser(hostPath, `(async () => {
+    const frame = document.getElementById('diagram');
+    const lastHeight = () => window.drawerHeights.at(-1);
+    const index = () => frame.contentDocument?.getElementById('diagram-source-index');
+    const waitFor = async test => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (test()) return true;
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return false;
+    };
+    const send = message => frame.contentWindow.postMessage(message, '*');
+    const ready = await waitFor(() => index() && lastHeight() > 0);
+    if (!ready) return { ready };
+    const closedHeight = lastHeight();
+    send({ type: 'rpr-view-change', view: 'audit' });
+    const auditStayedClosed = await waitFor(() => frame.contentDocument.documentElement.dataset.view === 'audit') && !index().open;
+    let drawerMessages = 0;
+    frame.contentWindow.addEventListener('message', event => {
+      if (event.data?.type === 'rpr-drawers-change') drawerMessages++;
+    });
+    document.getElementById('peer').contentWindow.eval(
+      "parent.document.getElementById('diagram').contentWindow.postMessage({ type: 'rpr-drawers-change', open: true }, '*')"
+    );
+    const rejectsPeer = await waitFor(() => drawerMessages === 1) && !index().open;
+    send({ type: 'rpr-drawers-change', open: 'true' });
+    const rejectsNonBoolean = await waitFor(() => drawerMessages === 2) && !index().open;
+    send({ type: 'rpr-drawers-change', open: true });
+    const opened = await waitFor(() => index().open && lastHeight() > closedHeight);
+    const openHeight = lastHeight();
+    send({ type: 'rpr-drawers-change', open: false });
+    const closed = await waitFor(() => !index().open && Math.abs(lastHeight() - closedHeight) <= 4);
+    return { ready, auditStayedClosed, rejectsPeer, rejectsNonBoolean, opened, closed, closedHeight, openHeight, restoredHeight: lastHeight() };
+  })()`, { viewport: { width: 1100, height: 900 } });
+  record(type + ' embedded source index toggles only on valid parent messages and reports both heights',
+    detail?.ready && detail.auditStayedClosed && detail.rejectsPeer && detail.rejectsNonBoolean && detail.opened && detail.closed,
+    detail);
+}
+
+function readDiagramMotion(type) {
+  const scenario = type === 'scenario';
+  const root = document.documentElement;
+  const svg = document.querySelector(scenario ? 'svg.arch-svg' : '.view-panel.is-active svg.arch-svg');
+  const track = type === 'sequence'
+    ? svg.querySelector('.msg-async .msg-line, .msg-reply .msg-line')
+    : scenario
+      ? svg.querySelector('.edge-group.is-active .edge-track') ?? svg.querySelector('.edge-track')
+      : svg.querySelector('.edge-flow');
+  const particle = type === 'sequence'
+    ? svg.querySelector('.msg-particle')
+    : scenario
+      ? svg.querySelector('.edge-group.is-active .edge-particle') ?? svg.querySelector('.edge-particle')
+      : svg.querySelector('.edge-particle');
+  const particleStyle = getComputedStyle(particle);
+  const trackStyle = getComputedStyle(track);
+  const matrix = (particle.querySelector('circle') ?? particle).getCTM();
+  return {
+    reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    state: scenario ? root.dataset.playing : root.dataset.motion,
+    ariaPressed: document.getElementById('toggle-motion').getAttribute('aria-pressed'),
+    svgPaused: svg.animationsPaused(),
+    particleVisible: particleStyle.display !== 'none' && particleStyle.opacity !== '0',
+    particlePosition: matrix ? [matrix.e, matrix.f] : null,
+    animationName: trackStyle.animationName,
+    animationPlayState: trackStyle.animationPlayState,
+    dashOffset: parseFloat(trackStyle.strokeDashoffset),
+    step: document.querySelector('.step-jump[aria-current="step"]')?.dataset.stepIndex ?? null,
+  };
+}
+
+async function recordReducedMotion(type, htmlPath) {
+  const scenario = type === 'scenario';
+  const emulateMotion = (session, sessionId, value) => session.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value }],
+  }, sessionId, 5000);
+  const isPaused = state => state.reduced
+    && state.state === (scenario ? '0' : 'paused')
+    && state.ariaPressed === String(!scenario)
+    && state.svgPaused && !state.particleVisible && state.animationName === 'none';
+  const isPlaying = (state, reduced) => state.reduced === reduced
+    && state.state === (scenario ? '1' : 'running')
+    && state.ariaPressed === String(scenario)
+    && !state.svgPaused && state.particleVisible
+    && state.animationName !== 'none' && state.animationPlayState === 'running';
+  const probe = await evalInBrowser(htmlPath, null, {
+    viewport: { width: 1280, height: 900 },
+    beforeNavigate: (session, sessionId) => emulateMotion(session, sessionId, 'reduce'),
+    run: async (session, sessionId) => {
+      const evalPage = expression => session.eval(expression, sessionId, 5000);
+      const read = () => evalPage('(' + readDiagramMotion.toString() + ')(' + JSON.stringify(type) + ')');
+      const frames = () => evalPage('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      const click = async id => {
+        await evalPage('document.getElementById(' + JSON.stringify(id) + ').click()');
+        await frames();
+      };
+
+      const initial = await read();
+      if (scenario) await click('btn-next');
+      await click('toggle-motion');
+      const playing = await read();
+      await evalPage('new Promise(resolve => setTimeout(() => resolve(true), 400))');
+      const later = await read();
+
+      let automaticStep = null;
+      if (scenario) {
+        automaticStep = await evalPage(`new Promise(resolve => {
+          const step = () => document.querySelector('.step-jump[aria-current="step"]').dataset.stepIndex;
+          const start = ${JSON.stringify(playing.step)};
+          const playing = () => document.documentElement.dataset.playing;
+          const until = performance.now() + 4000;
+          const timer = setInterval(() => {
+            if (step() !== start || playing() !== '1' || performance.now() > until) {
+              clearInterval(timer);
+              resolve({ step: step(), playing: playing() });
+            }
+          }, 50);
+        })`);
+      }
+
+      await click('toggle-motion');
+      const manualPause = await read();
+      await emulateMotion(session, sessionId, 'no-preference');
+      await frames();
+      if ((await read()).svgPaused) await click('toggle-motion');
+      const beforeMediaChange = await read();
+      await emulateMotion(session, sessionId, 'reduce');
+      await frames();
+      const mediaPause = await read();
+      return { initial, playing, later, manualPause, beforeMediaChange, mediaPause, automaticStep };
+    },
+  });
+  const { initial, playing, later, manualPause, beforeMediaChange, mediaPause, automaticStep } = probe;
+  const particleTravel = playing.particlePosition && later.particlePosition
+    ? Math.hypot(
+      later.particlePosition[0] - playing.particlePosition[0],
+      later.particlePosition[1] - playing.particlePosition[1],
+    )
+    : 0;
+  const dashTravel = Math.abs(later.dashOffset - playing.dashOffset);
+  const advanced = !scenario || (automaticStep.playing === '1' && Number(automaticStep.step) === Number(playing.step) + 1);
+  const passed = isPaused(initial) && isPlaying(playing, true) && isPlaying(later, true)
+    && particleTravel > 1 && dashTravel > 0.1 && advanced
+    && isPaused(manualPause) && isPlaying(beforeMediaChange, false) && isPaused(mediaPause);
+  const detail = { ...probe, particleTravel, dashTravel };
+  record(type + ' reduced motion: initial pause, explicit playback, and OS-driven pause', passed, detail);
+  return { passed, ...detail };
+}
+
 const workRoot = mkdtempSync(join(tmpdir(), 'live-diagram-test-'));
 
 try {
@@ -251,7 +416,7 @@ try {
     const expectedVersion = {
       status: 'OK',
       skill: 'live-diagram',
-      version: '1.6.0',
+      version: '1.6.1',
       contractVersion: '1.0.0',
       types: Object.keys(DIAGRAM_REGISTRY),
     };
@@ -387,6 +552,8 @@ try {
     const triFlowHtmlPath = join(workRoot, 'tri-flow.html');
     writeFileSync(triFlowSpecPath, JSON.stringify(triFlowSpec, null, 2), 'utf8');
     const rTri = runNode(cliScript, ['render', 'flow', triFlowSpecPath, triFlowHtmlPath]);
+    await recordReducedMotion('flow', triFlowHtmlPath);
+    await recordEmbeddedDrawers('flow', triFlowHtmlPath);
 
     // Isolated TEMP for 0-leaked-profile verification
     const isoTemp = mkdtempSync(join(tmpdir(), 'ld-iso-temp-'));
@@ -394,8 +561,8 @@ try {
     const receiptPath = join(workRoot, 'tri-flow.geom.json');
     const cTri = runNode(cliScript, ['check', 'flow', triFlowHtmlPath, '--out', receiptPath], { env: envIso });
     const leakedProfiles = readdirSync(isoTemp).filter(n => n.startsWith('live-diagram-'));
-    // Chromium subprocesses can briefly hold Windows handles after the profile count is read.
-    rmSync(isoTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    // Await retryable cleanup while Windows releases Chromium's temporary handles.
+    await rm(isoTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 
     // In-browser popover verification for every node (no-cite / plain ref / mixed / strict cite)
     const popInspect = await evalInBrowser(triFlowHtmlPath, `(async () => {
@@ -558,6 +725,7 @@ try {
     writeFileSync(mixedSpecPath, JSON.stringify(mixedClassSpec, null, 2), 'utf8');
     const rMix = runNode(cliScript, ['render', 'class', mixedSpecPath, mixedHtmlPath]);
     const cMix = runNode(cliScript, ['check', 'class', mixedHtmlPath]);
+    await recordEmbeddedDrawers('class', mixedHtmlPath);
 
     // Verify check-class tested multiple trigger categories (mixed + ref + none)
     const cats960 = new Set((cMix.json?.viewports?.[0]?.testedTriggers ?? []).map(t => t.category));
@@ -2258,6 +2426,8 @@ try {
     const lcPosSpec = makeLifecycleSpec({ diagramId: 'lc-pos-optional', citationMode: 'optional' });
     writeFileSync(lcSpecPath, JSON.stringify(lcPosSpec, null, 2), 'utf8');
     const rRenderPos = runNode(cliScript, ['render', 'lifecycle', lcSpecPath, lcHtmlPath]);
+    await recordReducedMotion('lifecycle', lcHtmlPath);
+    await recordEmbeddedDrawers('lifecycle', lcHtmlPath);
     const rCheckPos = await verifyLifecycleDiagram(lcHtmlPath);
     const lcHtmlText = existsSync(lcHtmlPath) ? readFileSync(lcHtmlPath, 'utf8') : '';
 
@@ -3293,27 +3463,9 @@ try {
       seqNegs.push(await runSequenceNeg(label, fn, expCheck, expExit, baseHtml ?? seqPosHtml, detailRe ?? null));
     }
 
-    // Verify renderer still honors OS prefers-reduced-motion: reduce (starts paused), while verifySequenceDiagram stays OS-agnostic
-    const seqReducedProbe = await evalInBrowser(seqPosHtmlPath, null, {
-      viewport: { width: 1280, height: 900 },
-      beforeNavigate: async (session, sessionId) => {
-        await session.send('Emulation.setEmulatedMedia', {
-          features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-        }, sessionId, 5000);
-      },
-      run: async (session, sessionId) => await session.eval(`(() => {
-        const svg = document.querySelector('.view-panel.is-active svg.arch-svg');
-        const btn = document.getElementById('toggle-motion');
-        return {
-          motionAttr: document.documentElement.dataset.motion ?? null,
-          ariaPressed: btn?.getAttribute('aria-pressed') ?? null,
-          svgPaused: typeof svg?.animationsPaused === 'function' ? svg.animationsPaused() : null,
-        };
-      })()`, sessionId, 5000),
-    });
-    const seqReducedOk = seqReducedProbe?.motionAttr === 'paused'
-      && seqReducedProbe?.ariaPressed === 'true'
-      && seqReducedProbe?.svgPaused === true;
+    const seqReducedProbe = await recordReducedMotion('sequence', seqPosHtmlPath);
+    await recordEmbeddedDrawers('sequence', seqPosHtmlPath);
+    const seqReducedOk = seqReducedProbe.passed;
 
     const t14Passed = rSeqRenderPos.status === 0
       && rSeqCheckPos.status === 'PASS'
@@ -3475,6 +3627,8 @@ try {
     const p1HtmlPath = join(workRoot, 'scen-p1.html');
     writeFileSync(p1SpecPath, JSON.stringify(p1Spec, null, 2), 'utf8');
     const rScenRenderP1 = runNode(cliScript, ['render', 'scenario', p1SpecPath, p1HtmlPath]);
+    await recordReducedMotion('scenario', p1HtmlPath);
+    await recordEmbeddedDrawers('scenario', p1HtmlPath);
     const rScenCheckP1 = rScenRenderP1.status === 0 ? await verifyScenarioDiagram(p1HtmlPath) : { status: 'FAIL' };
     const p1HtmlText = existsSync(p1HtmlPath) ? readFileSync(p1HtmlPath, 'utf8') : '';
 

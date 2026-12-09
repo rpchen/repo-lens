@@ -788,7 +788,7 @@ const expectedFrameHeight = natural => Math.max(260, Math.min(2400, natural));
 const fittedFrame = f => f?.naturalH > 0 && Math.abs(f.clientH - expectedFrameHeight(f.naturalH)) <= 4;
 
 /** Retain all mounted instances, but wait for geometry only on currently visible frames. */
-async function waitAllIframesSettled(session, sessionId, maxWaitMs = 5000, measureStage = false) {
+async function waitAllIframesSettled(session, sessionId, maxWaitMs = 5000, measureStage = false, accept = () => true) {
   const deadline = Date.now() + maxWaitMs;
   let snap = [];
   do {
@@ -796,7 +796,7 @@ async function waitAllIframesSettled(session, sessionId, maxWaitMs = 5000, measu
     snap = await session.eval('(' + inspectFrameStates.toString() + ')(' + measureStage + ')', sessionId, 6000);
     const settled = snap.every(f => !f.visible || f.hasSrcdoc || !f.srcAttr
       || (f.readyState === 'complete' && f.hasShell && f.readyCount > 0 && f.resizeCount > 0 && fittedFrame(f)));
-    if (settled) return snap;
+    if (settled && accept(snap)) return snap;
     await sleep(120);
   } while (Date.now() < deadline);
   return snap;
@@ -1098,39 +1098,61 @@ function verifyTablesState(initialTables, expandedTables, viewportLabel) {
   reportBatch(expandedTables, 'with drawers open: ');
 }
 
-async function exerciseDrawersToggle(s, sid, drawerInitial, onExpanded) {
-  if (drawerInitial.length === 0) return { toggledOk: true, rootOvExpanded: false, tablesExpanded: null };
-  const allInitiallyOpen = drawerInitial.every(Boolean);
+async function exerciseDrawersToggle(s, sid, drawerInitial, framesInitial, onExpanded) {
+  const linked = framesInitial.length > 0
+    && await s.eval("Boolean(document.querySelector('#toggle-drawers[data-diagram-drawers]'))", sid);
+  if (drawerInitial.length === 0 && !linked) return { toggledOk: true, rootOvExpanded: false, tablesExpanded: null };
+  const allInitiallyOpen = linked
+    ? await s.eval("document.querySelector('#toggle-drawers').getAttribute('aria-expanded') === 'true'", sid)
+    : drawerInitial.every(Boolean);
+  const initialIndexes = framesInitial.filter(frame => frame.hasIndex);
+  const readFrames = accept => waitAllIframesSettled(s, sid, 5000, false, accept);
   const snapshot = () => s.eval(`(() => ({
     opens: [...document.querySelectorAll('details.drawer')].map(d => d.open),
     rootOv: document.documentElement.scrollWidth > document.documentElement.clientWidth,
     tables: ${INSPECT_TABLES_FN_SRC},
   }))()`, sid);
-  const click = async () => {
+  const click = async open => {
     await s.eval("document.getElementById('toggle-drawers')?.click()", sid);
     await sleep(80);
+    if (!linked) return true;
+    const matches = frames => frames.every(frame => !frame.hasIndex || (open && !frame.visible)
+      || (frame.indexOpen === open && (!frame.visible || fittedFrame(frame))));
+    return matches(await readFrames(matches));
   };
   const opensAs = (state, shouldOpen) => state.opens.length === drawerInitial.length && state.opens.every(open => open === shouldOpen);
-  let first, second, restoreOk;
+  let first, second, restoreOk, firstIndexesOk, secondIndexesOk;
   try {
-    await click();
+    firstIndexesOk = await click(!allInitiallyOpen);
     first = await snapshot();
-    if (!allInitiallyOpen && opensAs(first, true)) await onExpanded();
-    await click();
+    if (drawerInitial.length && !allInitiallyOpen && opensAs(first, true)) await onExpanded();
+    secondIndexesOk = await click(allInitiallyOpen);
     second = await snapshot();
-    if (allInitiallyOpen && opensAs(second, true)) await onExpanded();
+    if (drawerInitial.length && allInitiallyOpen && opensAs(second, true)) await onExpanded();
   } finally {
     restoreOk = await s.eval(`(() => {
       const initial = ${JSON.stringify(drawerInitial)};
       const drawers = [...document.querySelectorAll('details.drawer')];
       drawers.forEach((d, i) => { if (i < initial.length) d.open = initial[i]; });
+      for (const { instanceKey, indexOpen } of ${JSON.stringify(linked ? initialIndexes : [])}) {
+        const index = window.__rprObs.find(instanceKey)?.contentDocument?.getElementById('diagram-source-index');
+        if (index) index.open = indexOpen;
+      }
       return drawers.length === initial.length && drawers.every((d, i) => d.open === initial[i]);
     })()`, sid);
     await sleep(80);
+    if (linked) {
+      const indexesRestored = frames => initialIndexes.every(initial => {
+        const frame = frames.find(candidate => candidate.instanceKey === initial.instanceKey);
+        return frame?.hasIndex && frame.indexOpen === initial.indexOpen
+          && (!initial.visible || (frame.visible && Math.abs(frame.clientH - initial.clientH) <= 4));
+      });
+      restoreOk = restoreOk && indexesRestored(await readFrames(indexesRestored));
+    }
   }
   const expanded = allInitiallyOpen ? second : first;
   return {
-    toggledOk: restoreOk && opensAs(first, !allInitiallyOpen) && opensAs(second, allInitiallyOpen),
+    toggledOk: restoreOk && firstIndexesOk && secondIndexesOk && opensAs(first, !allInitiallyOpen) && opensAs(second, allInitiallyOpen),
     rootOvExpanded: expanded.rootOv, tablesExpanded: expanded.tables, restoreOk,
   };
 }
@@ -1331,7 +1353,8 @@ async function exerciseEmbeddedPhases(s, sid, drawerInitial, desktop) {
     }
   };
   await inspect('default');
-  const drawerCheck = await exerciseDrawersToggle(s, sid, drawerInitial, () => inspect('drawers-open'));
+  const framesInitial = await s.eval('(' + inspectFrameStates.toString() + ')(false)', sid);
+  const drawerCheck = await exerciseDrawersToggle(s, sid, drawerInitial, framesInitial, () => inspect('drawers-open'));
   return { frames: [...measured.values()], frameSamples, drawerCheck, tallResults, embedShrinkResults, stageFindings: [...stageFindings.values()] };
 }
 
@@ -1597,7 +1620,7 @@ try {
     {
       const d = runDesktop.out;
       if (d.baseState.rootOv) addViolation('report-horizontal-overflow', 'desktop report root scrollWidth > clientWidth', 'desktop-1440x900');
-      if (!d.drawerCheck.toggledOk) addViolation('drawers-toggle-failed', '#toggle-drawers did not expand/collapse all details.drawer elements', 'desktop-1440x900');
+      if (!d.drawerCheck.toggledOk) addViolation('drawers-toggle-failed', '#toggle-drawers failed to toggle or restore report drawers and linked diagram indexes', 'desktop-1440x900');
       if (d.drawerCheck.rootOvExpanded) addViolation('report-horizontal-overflow', 'desktop report root scrollWidth > clientWidth with drawers open', 'desktop-1440x900');
       verifyTablesState(d.baseState.tables, d.drawerCheck.tablesExpanded, 'desktop-1440x900');
       checkStaticImagesAgainstConfig(d.baseState.imgs, d.baseState.effectiveTheme, 'initial', 'desktop-1440x900', seenPreviewsByKey, imgPreviewBindings);
@@ -1727,7 +1750,7 @@ try {
       const m = runMobile.out;
       if (m.state.innerW !== 390) addViolation('mobile-viewport-mismatch', `expected window.innerWidth=390, got ${m.state.innerW}`, 'mobile-390x844');
       if (m.state.rootOv) addViolation('report-horizontal-overflow', 'mobile 390px report root scrollWidth > clientWidth', 'mobile-390x844');
-      if (!m.drawerCheck.toggledOk) addViolation('drawers-toggle-failed', 'mobile 390px #toggle-drawers did not expand/collapse all details.drawer elements', 'mobile-390x844');
+      if (!m.drawerCheck.toggledOk) addViolation('drawers-toggle-failed', 'mobile 390px #toggle-drawers failed to toggle or restore report drawers and linked diagram indexes', 'mobile-390x844');
       if (m.drawerCheck.rootOvExpanded) addViolation('report-horizontal-overflow', 'mobile 390px report root overflow with drawers open', 'mobile-390x844');
       verifyTablesState(m.state.tables, m.drawerCheck.tablesExpanded, 'mobile-390x844');
       checkStaticImagesAgainstConfig(m.state.imgs, m.state.effectiveTheme, 'mobile', 'mobile-390x844', seenPreviewsByKey, imgPreviewBindings);

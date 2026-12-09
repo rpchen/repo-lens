@@ -2191,8 +2191,8 @@ ${noJsScrollHintCss}
     html[data-motion="paused"] .msg-line { animation-play-state: paused; }
     html[data-motion="paused"] .msg-particle { opacity: 0; pointer-events: none; }
     @media (prefers-reduced-motion: reduce) {
-      .msg-line { animation: none !important; }
-      .msg-particle { opacity: 0; pointer-events: none; }
+      html:not([data-motion="running"]) .msg-line { animation: none !important; }
+      html:not([data-motion="running"]) .msg-particle { opacity: 0; pointer-events: none; }
     }
     @keyframes seqFlow {
       from { stroke-dashoffset: 20; }
@@ -2380,7 +2380,9 @@ ${noJsScrollHintCss}
         btnMotion.textContent = paused ? '恢复动画' : '暂停动画';
         syncSvgMotion(paused);
       }
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) setMotionPaused(true);
+      const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (motionMq.matches) setMotionPaused(true);
+      motionMq.addEventListener('change', e => setMotionPaused(e.matches));
       btnMotion.addEventListener('click', () => setMotionPaused(root.dataset.motion !== 'paused'));
 
       function setTheme(theme) {
@@ -2899,6 +2901,9 @@ ${noJsScrollHintCss}
             setTheme(msg.theme);
           } else if (msg.type === 'rpr-view-change' && (msg.view === 'read' || msg.view === 'audit')) {
             root.dataset.view = msg.view;
+          } else if (msg.type === 'rpr-drawers-change' && typeof msg.open === 'boolean' && sourceIndex) {
+            sourceIndex.open = msg.open;
+            scheduleReportHeight();
           }
         });
         window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');

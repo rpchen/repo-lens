@@ -24,7 +24,7 @@ import { verifySequenceDiagram } from './check-sequence.mjs';
 import { renderScenarioDiagram, analyzeScenarioLayout } from './render-scenario.mjs';
 import { verifyScenarioDiagram } from './check-scenario.mjs';
 
-export const SKILL_VERSION = '1.6.0';
+export const SKILL_VERSION = '1.6.1';
 export const CONTRACT_VERSION = '1.0.0';
 
 export const DIAGRAM_REGISTRY = Object.freeze(Object.assign(Object.create(null), {

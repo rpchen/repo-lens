@@ -1368,8 +1368,8 @@ ${noJsScrollHintCss}
     }
     html[data-motion="paused"] .edge-flow { animation-play-state: paused; }
     @media (prefers-reduced-motion: reduce) {
-      .edge-flow { animation: none !important; }
-      .edge-particle { display: none; }
+      html:not([data-motion="running"]) .edge-flow { animation: none !important; }
+      html:not([data-motion="running"]) .edge-particle { display: none; }
     }
 
     .popover {
@@ -1595,7 +1595,12 @@ ${noJsScrollHintCss}
         for (const svg of svgs) {
           if (typeof svg.pauseAnimations === 'function') {
             if (paused) svg.pauseAnimations();
-            else svg.unpauseAnimations();
+            else {
+              svg.unpauseAnimations();
+              if (typeof svg.setCurrentTime === 'function') {
+                try { svg.setCurrentTime(svg.getCurrentTime()); } catch {}
+              }
+            }
           }
         }
       }
@@ -1607,6 +1612,7 @@ ${noJsScrollHintCss}
       }
       const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
       if (motionMq.matches) setMotionPaused(true);
+      motionMq.addEventListener('change', e => setMotionPaused(e.matches));
       btnMotion.addEventListener('click', () => setMotionPaused(root.dataset.motion !== 'paused'));
 
       function setTheme(theme) {
@@ -2114,6 +2120,9 @@ ${noJsScrollHintCss}
             setTheme(msg.theme);
           } else if (msg.type === 'rpr-view-change' && (msg.view === 'read' || msg.view === 'audit')) {
             root.dataset.view = msg.view;
+          } else if (msg.type === 'rpr-drawers-change' && typeof msg.open === 'boolean' && sourceIndex) {
+            sourceIndex.open = msg.open;
+            scheduleReportHeight();
           }
         });
         window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');

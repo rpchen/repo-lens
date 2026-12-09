@@ -1436,16 +1436,31 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
         }, sessionId);
         await sleep(60);
-        const reducedRes = await session.eval(`(() => {
-          const stoppedNow = document.documentElement.getAttribute('data-playing') === '0';
-          document.getElementById('toggle-motion')?.click();
-          const stillStopped = document.documentElement.getAttribute('data-playing') === '0';
+        const reducedRes = await session.eval(`(async () => {
+          const root = document.documentElement;
+          const stoppedNow = root.dataset.playing === '0';
           const before = Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1');
           document.getElementById('btn-next')?.click();
           const after = Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1');
-          return { stoppedNow, stillStopped, before, after };
+          const manualStepPaused = root.dataset.playing === '0';
+          const motionStep = ${motionStepIdx};
+          if (motionStep >= 0) document.querySelectorAll('.step-jump')[motionStep]?.click();
+          const play = document.getElementById('toggle-motion');
+          play?.click();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const resumed = root.dataset.playing === '1';
+          const edge = document.querySelector('.edge-group.is-active');
+          const particle = edge?.querySelector('.edge-particle');
+          const track = edge?.querySelector('.edge-track');
+          const particleVisible = !!particle && getComputedStyle(particle).display !== 'none';
+          const dashAnimated = !!track && getComputedStyle(track).animationName !== 'none';
+          play?.click();
+          const pausedAgain = root.dataset.playing === '0';
+          return { stoppedNow, manualStepPaused, before, after, resumed, particleVisible, dashAnimated, pausedAgain };
         })()`, sessionId);
-        if (!reducedRes.stoppedNow || !reducedRes.stillStopped || reducedRes.after !== reducedRes.before + 1) {
+        if (!reducedRes.stoppedNow || !reducedRes.manualStepPaused || reducedRes.after !== reducedRes.before + 1
+          || !reducedRes.resumed || !reducedRes.pausedAgain
+          || (motionStepIdx >= 0 && (!reducedRes.particleVisible || !reducedRes.dashAnimated))) {
           allViolations.push({ stepId: 'global', check: 'motion-interrupt', detail: `prefers-reduced-motion contract failed (${JSON.stringify(reducedRes)})` });
         }
         await session.send('Emulation.setEmulatedMedia', {

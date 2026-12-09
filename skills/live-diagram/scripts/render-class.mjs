@@ -811,6 +811,12 @@ export function renderClassDiagram(spec, opts = {}) {
           } else if (m.type === 'rpr-view-change' && (m.view === 'read' || m.view === 'audit')) {
             root.dataset.view = m.view;
             if (activeEl && !pop.hidden) positionPopover(activeEl);
+          } else if (m.type === 'rpr-drawers-change' && typeof m.open === 'boolean') {
+            const sourceIndex = document.getElementById('diagram-source-index');
+            if (sourceIndex) {
+              sourceIndex.open = m.open;
+              scheduleReportHeight();
+            }
           }
         });
       }
