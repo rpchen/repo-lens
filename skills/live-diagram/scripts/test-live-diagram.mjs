@@ -24,9 +24,9 @@ import {
   existsSync, readdirSync, linkSync, cpSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { dirname, resolve, join, parse, relative } from 'node:path';
+import { basename, dirname, resolve, join, parse, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createCaseRegistry, mapSeries, parseSuiteArgs, runProcessAsync, systemTempDirectory } from './lib/regression-suite.mjs';
+import { createCaseRegistry, mapSeries, parseSuiteArgs, regressionTempDirs, runProcessAsync, systemTempDirectory } from './lib/regression-suite.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,6 +58,7 @@ const verifyScenarioDiagram = (p, o = {}) => origVerifyScenarioDiagram(p, { host
 let geometryResults;
 let geometrySchedule;
 let hostLifecycle;
+const childBrowserCleanup = [];
 const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(here, '..');
 const cliScript = resolve(here, 'cli.mjs');
@@ -84,12 +85,30 @@ function sha256Text(t) {
 }
 
 async function runNodeAsync(script, args, opts = {}) {
-  const res = await runProcessAsync(process.execPath, [script, ...args], {
-    encoding: 'utf8',
-    cwd: opts.cwd ?? skillRoot,
-    env: opts.env ?? process.env,
-    maxBuffer: 20 * 1024 * 1024,
-  });
+  let env = opts.env ?? process.env;
+  const command = basename(script);
+  const browserCheck = command === 'cli.mjs' ? ['check', 'check-batch'].includes(args[0])
+    : /^check-(flow|class|lifecycle|sequence|scenario|report-browser)\.mjs$/.test(command);
+  const usesSuiteTemp = ['TEMP', 'TMP', 'TMPDIR'].every(key => env[key] === process.env[key]);
+  // Serial groups bypass the scheduler's shared subprocess TEMP. Give each
+  // browser child a root the suite can reclaim after the child has exited.
+  const temp = browserCheck && usesSuiteTemp ? mkdtempSync(join(tmpdir(), 'ld-regression-children-')) : null;
+  if (temp) env = { ...env, TEMP: temp, TMP: temp, TMPDIR: temp };
+  let res;
+  try {
+    res = await runProcessAsync(process.execPath, [script, ...args], {
+      encoding: 'utf8',
+      cwd: opts.cwd ?? skillRoot,
+      env,
+      maxBuffer: 20 * 1024 * 1024,
+    });
+  } finally {
+    if (temp) {
+      const remainingBeforeCleanup = regressionTempDirs(temp);
+      if (remainingBeforeCleanup.length) childBrowserCleanup.push({ command, args, remainingBeforeCleanup });
+      await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+  }
   let json = null;
   try {
     json = JSON.parse((res.stdout || '').trim());
@@ -2590,7 +2609,7 @@ const runSuite = async host => {
   // cannot accidentally satisfy their expected popover-usability receipt.
   const t13PopoverNegative = entry => entry[2] === 'popover-usability';
 
-  // The positive 90 ms popover sweep needs the same isolation as the check-batch sensitive lane.
+  // Like the sensitive checks in check-batch, the 90 ms popover sweep needs exclusive browser access.
   cases.add("T13/fast-sweep", async (results, workRoot) => {
     const record = resultRecorder(results);
     const makeLifecycleSpec = ({
@@ -4959,35 +4978,49 @@ const runSuite = async host => {
       const stub = { browserExe: 'fixture-browser', stats: () => ({ launches: 1 }),
         close: async () => ({ exited: true, profileRemoved: true }) };
       const raw = { status: 'PASS', violations: [], untouched: { source: 'test checker' } };
-      let sensitiveActive = false;
-      let sharedWithSensitive = false;
-      let sensitiveCount = 0;
+      const starts = [];
+      const intervals = new Map();
+      let event = 0;
       let letRegularFinish;
       const regularReady = new Promise(resolve => { letRegularFinish = resolve; });
+      const regularOrder = ['scenario', 'flow', 'class'];
+      const sensitiveOrder = ['lifecycle', 'sequence'];
       const probed = await executeBatchItems(items, {
         concurrency: 3,
         createHost: async () => stub,
         check: async (item, opts) => {
           assert.equal(opts.host, stub);
           assert.equal(opts.browserPath, stub.browserExe);
-          if (item.type === 'lifecycle' || item.type === 'sequence') {
-            assert.equal(sensitiveActive, false);
-            sensitiveActive = true;
-            sensitiveCount++;
-            await regularReady;
-            sensitiveActive = false;
+          starts.push(item.type);
+          const started = ++event;
+          if (regularOrder.includes(item.type)) {
+            if (starts.filter(type => regularOrder.includes(type)).length === 2) letRegularFinish();
+            // A timer lets a broken serial scheduler finish and fail the overlap assertion.
+            let timer;
+            try {
+              await Promise.race([regularReady, new Promise(resolve => { timer = setTimeout(resolve, 100); })]);
+            } finally {
+              clearTimeout(timer);
+            }
           } else {
-            sharedWithSensitive ||= sensitiveActive;
-            letRegularFinish();
+            await Promise.resolve();
           }
+          intervals.set(item.type, [started, ++event]);
           return raw;
         },
         outPath,
         cold: false,
       });
       assert.equal(probed.status, 'PASS');
-      assert.equal(sensitiveCount, 2);
-      assert.ok(sharedWithSensitive);
+      assert.deepEqual(starts, [...regularOrder, ...sensitiveOrder]);
+      assert.ok(intervals.get('scenario')[1] > intervals.get('flow')[0], 'regular checks must overlap');
+      for (const type of sensitiveOrder) {
+        const [start, finish] = intervals.get(type);
+        for (const [other, [otherStart, otherFinish]] of intervals) {
+          if (other === type) continue;
+          assert.ok(finish < otherStart || otherFinish < start, type + ' overlapped with ' + other);
+        }
+      }
       assert.deepEqual(JSON.parse(readFileSync(outPath, 'utf8')), probed);
       assert.deepEqual(probed.results.map(item => item.receipt), items.map(() => raw));
       const fake = { cold: false, createHost: async () => stub, check: async () => raw };
@@ -5010,7 +5043,8 @@ const runSuite = async host => {
       assert.equal(closeFailure.host.close, null);
       assert.equal(closeFailure.passed, 1);
       assert.deepEqual(closeFailure.results.map(item => item.receipt), [raw]);
-      return { sensitiveCount, sharedWithSensitive, lateAlias: lateAlias.reason, unwritable: unwritable.reason, closeFailure: closeFailure.reason };
+      return { starts, intervals: Object.fromEntries(intervals), lateAlias: lateAlias.reason,
+        unwritable: unwritable.reason, closeFailure: closeFailure.reason };
     });
   }, { serial: true, cost: 70 });
 
@@ -5039,6 +5073,7 @@ console.log(JSON.stringify({
   geometrySchedule,
   ...(options.shard && { shard: options.shard, browserVersion }),
   subprocessTemp,
+  ...(childBrowserCleanup.length && { childBrowserCleanup }),
   hostLifecycle,
 }, null, 2));
-process.exit(allPassed ? 0 : 1);
+process.exitCode = allPassed ? 0 : 1;

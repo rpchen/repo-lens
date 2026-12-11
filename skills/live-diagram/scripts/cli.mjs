@@ -243,7 +243,7 @@ export function planBatchLanes(items, concurrency) {
     (item.type === 'lifecycle' || item.type === 'sequence' ? sensitive : regular).push(item);
   }
   regular.sort((a, b) => TYPE_COST[b.type] - TYPE_COST[a.type]);
-  return { sensitive, regular, regularWorkers: concurrency - Number(sensitive.length > 0) };
+  return { sensitive, regular, regularWorkers: Math.min(concurrency, regular.length) };
 }
 
 export async function executeBatchItems(items, {
@@ -286,10 +286,8 @@ export async function executeBatchItems(items, {
         record(item.index, receipt);
       }
     }
-    await Promise.all([
-      worker(lanes.sensitive),
-      ...Array.from({ length: lanes.regularWorkers }, () => worker(lanes.regular)),
-    ]);
+    await Promise.all(Array.from({ length: lanes.regularWorkers }, () => worker(lanes.regular)));
+    await worker(lanes.sensitive);
   }
 
   if (concurrency && cold) {
@@ -508,6 +506,7 @@ export async function runCli(argv) {
 }
 
 if (isMainModule(import.meta.url)) {
-  const code = await runCli(process.argv.slice(2));
-  process.exit(code);
+  // Host close can return a bounded cleanup result while filesystem work is
+  // still pending. Let Node drain that work and flush the receipt before exit.
+  process.exitCode = await runCli(process.argv.slice(2));
 }
