@@ -1422,7 +1422,7 @@ ${noJsScrollHintCss}
 
       for (const node of nodes) {
         node.addEventListener('pointerenter', e => {
-          if (e.pointerType === 'touch' || !hoverCapable()) return;
+          if (e.pointerType === 'touch' || (e.pointerType !== 'mouse' && !hoverCapable())) return;
           if (activeNode && activeNode !== node && (nodeFocus || popFocusWithin)) return;
           if (suppressedNode && suppressedNode !== node) suppressedNode = null;
           nodeHover = true;

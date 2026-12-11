@@ -2580,7 +2580,7 @@ ${noJsScrollHintCss}
 
       for (const el of triggers) {
         el.addEventListener('pointerenter', e => {
-          if (e.pointerType === 'touch' || !hoverCapable()) return;
+          if (e.pointerType === 'touch' || (e.pointerType !== 'mouse' && !hoverCapable())) return;
           if (el === sm.activeEl) {
             trigHover = true;
             clearTimeout(sm.closeTimer);
