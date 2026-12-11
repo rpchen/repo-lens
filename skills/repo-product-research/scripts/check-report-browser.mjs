@@ -1670,6 +1670,7 @@ try {
         })()`, sid);
         let bridgeStaysOpen = false;
         let bridgeClosesAfterLeave = false;
+        const leavePoint = { x: 5, y: 5 };
         if (tipBox) {
           const gapY = Math.round(tipBox.placement === 'top' ? (tipBox.bottom + pt.top) / 2 : (pt.bottom + tipBox.top) / 2);
           await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.cx, y: gapY }, sid);
@@ -1677,11 +1678,27 @@ try {
           await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: tipBox.cx, y: tipBox.cy }, sid);
           await sleep(280);
           bridgeStaysOpen = await s.eval(`!document.getElementById('cite-tooltip')?.hidden`, sid);
-          await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }, sid);
-          await sleep(280);
-          bridgeClosesAfterLeave = await s.eval(`Boolean(document.getElementById('cite-tooltip')?.hidden)`, sid);
+          await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...leavePoint }, sid);
+          bridgeClosesAfterLeave = await waitForPageCondition(s, sid, "Boolean(document.getElementById('cite-tooltip')?.hidden)", 800);
         }
-        tooltipCheck = { applicable: true, kbPhase, closedOnEsc, resetState, openOnHover: Boolean(tipBox), bridgeStaysOpen, bridgeClosesAfterLeave };
+        const leaveDiagnostics = bridgeClosesAfterLeave ? undefined : await s.eval(`(() => {
+          const tip = document.getElementById('cite-tooltip');
+          const cite = document.querySelector('a.cite[data-rpr-probe-cite="1"]');
+          const leavePoint = ${JSON.stringify(leavePoint)};
+          const describe = el => el ? { tag: el.localName, id: el.id, class: el.getAttribute('class') } : null;
+          return {
+            tipHidden: tip?.hidden ?? null,
+            tipHoverMatches: Boolean(tip?.matches(':hover')),
+            citeHoverMatches: Boolean(cite?.matches(':hover')),
+            activeElement: describe(document.activeElement),
+            elementAtLeavePoint: describe(document.elementFromPoint(leavePoint.x, leavePoint.y)),
+            tipRect: tip?.getBoundingClientRect().toJSON() ?? null,
+            citeRect: cite?.getBoundingClientRect().toJSON() ?? null,
+            leavePoint,
+          };
+        })()`, sid);
+        tooltipCheck = { applicable: true, kbPhase, closedOnEsc, resetState, openOnHover: Boolean(tipBox),
+          bridgeStaysOpen, bridgeClosesAfterLeave, leaveDiagnostics };
       }
 
       // Desktop TOC scrollspy check (nav.map bottom-of-page fallback & last-link click sync)
@@ -1793,7 +1810,8 @@ try {
           addViolation('cite-tooltip-reset', 'tooltip/focus reset before mouse bridge failed', 'desktop-1440x900');
         }
         if (!t.openOnHover || !t.bridgeStaysOpen || !t.bridgeClosesAfterLeave) {
-          addViolation('cite-tooltip-hover-bridge', `hover bridge failure: open=${t.openOnHover} stay=${t.bridgeStaysOpen} leave=${t.bridgeClosesAfterLeave}`, 'desktop-1440x900');
+          const diagnosis = t.leaveDiagnostics ? ` (${JSON.stringify(t.leaveDiagnostics)})` : '';
+          addViolation('cite-tooltip-hover-bridge', `hover bridge failure: open=${t.openOnHover} stay=${t.bridgeStaysOpen} leave=${t.bridgeClosesAfterLeave}${diagnosis}`, 'desktop-1440x900');
         }
       }
       if (d.tocCheck?.applicable) {

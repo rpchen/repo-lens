@@ -1449,10 +1449,27 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
         await session.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
         }, sessionId);
-        await sleep(60);
+        // The media-query change is delivered during a rendering update.
+        const stoppedDuringFrameWait = await session.eval(`new Promise(resolve => {
+          const preference = matchMedia('(prefers-reduced-motion: reduce)');
+          const deadline = performance.now() + 500;
+          let frame;
+          const timeout = setTimeout(() => finish(false), 500);
+          function finish(stopped) {
+            clearTimeout(timeout);
+            cancelAnimationFrame(frame);
+            resolve(stopped);
+          }
+          function sample() {
+            if (performance.now() >= deadline) finish(false);
+            else if (preference.matches && document.documentElement.dataset.playing === '0') finish(true);
+            else frame = requestAnimationFrame(sample);
+          }
+          frame = requestAnimationFrame(sample);
+        })`, sessionId);
         const reducedRes = await session.eval(`(async () => {
           const root = document.documentElement;
-          const stoppedNow = root.dataset.playing === '0';
+          const stoppedNow = ${stoppedDuringFrameWait === true} && root.dataset.playing === '0';
           const before = Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1');
           document.getElementById('btn-next')?.click();
           const after = Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1');

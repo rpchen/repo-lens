@@ -3063,6 +3063,72 @@ const runSuite = async host => {
     return { diagramId, title: '严格时序回归矩阵', subtitle: '全要素与双视图校验', citationMode, layoutMode, views };
   };
 
+  cases.add('pointer-hover-without-hover-media', async (results, workRoot) => {
+    const lifecycleDoc = readFileSync(resolve(skillRoot, 'references', 'lifecycle.md'), 'utf8');
+    const lifecycleSpec = lifecycleDoc.match(/## 3\.[^\r\n]*[\r\n]+```json[\r\n]+([\s\S]*?)[\r\n]+```/)?.[1];
+    const fixtures = [
+      ['flow', renderFlowDiagram(makeCleanFlowSpec())],
+      ['lifecycle', renderLifecycleDiagram(JSON.parse(lifecycleSpec))],
+      ['sequence', renderSequenceDiagram(makeSequenceSpec())],
+    ];
+    const probes = [];
+    for (const [type, html] of fixtures) {
+      const file = join(workRoot, type + '.html');
+      writeFileSync(file, html, 'utf8');
+      const detail = await evalInBrowser(file, null, {
+        viewport: { width: 1440, height: 900 },
+        beforeNavigate: (session, sid) => session.send('Page.addScriptToEvaluateOnNewDocument', {
+          source: '(' + (() => {
+            const original = window.matchMedia.bind(window);
+            window.matchMedia = query => query === '(hover: hover)'
+              ? original('not all')
+              : original(query);
+          }).toString() + ')()',
+        }, sid),
+        run: async (session, sid) => {
+          const point = await session.eval('(' + (() => {
+            const target = document.querySelector('.view-panel.is-active [aria-controls="node-popover"]');
+            target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            const rect = target.getBoundingClientRect();
+            const events = [];
+            window.__pointerProbe = { target, events, blockMouse: true };
+            document.addEventListener('pointerenter', e => {
+              if (e.target !== target) return;
+              events.push({ type: e.pointerType, trusted: e.isTrusted });
+              if (window.__pointerProbe.blockMouse && e.pointerType === 'mouse') e.stopPropagation();
+            }, true);
+            return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+          }).toString() + ')()', sid);
+          const move = pt => session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'mouse', ...pt }, sid);
+          const visible = "!document.getElementById('node-popover').hidden";
+          await move(point);
+          const touchHovered = await session.eval('window.__pointerProbe.target.matches(":hover")', sid);
+          // Keep native :hover true so the renderer's touch guard is the behavior under test.
+          await session.eval('window.__pointerProbe.target.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "touch" }))', sid);
+          const touchOpened = await cdpBrowser.waitForPageCondition(session, sid, visible, 240);
+          await move({ x: 1, y: 1 });
+          await session.eval('window.__pointerProbe.blockMouse = false', sid);
+          await move(point);
+          const mouseOpened = await cdpBrowser.waitForPageCondition(session, sid,
+            visible + ' && window.__pointerProbe.target.matches(":hover")', 1000);
+          const inputs = await session.eval(`({
+            hoverMedia: matchMedia('(hover: hover)').matches, events: window.__pointerProbe.events,
+          })`, sid);
+          return { ...inputs, touchHovered, touchOpened, mouseOpened };
+        },
+      });
+      const passed = detail.hoverMedia === false && detail.touchHovered && !detail.touchOpened && detail.mouseOpened
+        && isDeepStrictEqual(detail.events, [
+          { type: 'mouse', trusted: true },
+          { type: 'touch', trusted: false },
+          { type: 'mouse', trusted: true },
+        ]);
+      probes.push({ type, passed, ...detail });
+    }
+    resultRecorder(results)('Flow, lifecycle and sequence: mouse opens preview without hover media; touch does not',
+      probes.every(probe => probe.passed), { probes });
+  }, { serial: true });
+
   const runSequenceNeg = async (workRoot, label, mutateFn, expectedCheck, expectedExit = 1, baseHtml, detailRe = null) => {
     const mutated = mutateFn(baseHtml);
     const htmlText = typeof mutated === 'string' ? mutated : mutated.html;
@@ -4120,14 +4186,14 @@ const runSuite = async host => {
     const scenOutAliasRes = await runNodeAsync(cliScript, ['check', 'scenario', p1HtmlPath, '--out', p1HtmlPath]);
 
     // Verified-mutation negative suite on P1 HTML (assert matched === true before asserting exact exitCode & violation.check)
-    const runScenarioNeg = async (label, mutateFn, expectedCheck, expectedExit) => {
+    const runScenarioNeg = async (label, mutateFn, expectedCheck, expectedExit, detailPattern) => {
       const { html, matched } = mutateFn(p1HtmlText);
       if (!matched) return { label, ok: false, reason: 'mutation-did-not-match' };
       const p = join(workRoot, `scen-neg-${label}.html`);
       writeFileSync(p, html, 'utf8');
       const rep = await verifyScenarioDiagram(p);
       const exitOk = rep.exitCode === expectedExit;
-      const checkHit = (rep.violations ?? []).some(v => v.check === expectedCheck);
+      const checkHit = (rep.violations ?? []).some(v => v.check === expectedCheck && (!detailPattern || detailPattern.test(v.detail)));
       return { label, ok: exitOk && checkHit, exit: rep.exitCode, expectedExit, expectedCheck, checks: (rep.violations ?? []).map(v => v.check) };
     };
 
@@ -4310,6 +4376,10 @@ const runSuite = async host => {
     for (const [label, fn, expCheck, expExit] of scenNegSpecs) {
       scenNegs.push(await runScenarioNeg(label, fn, expCheck, expExit));
     }
+    const ignoredReducedMotion = await runScenarioNeg('ignore-reduced-motion-change', h => {
+      const target = 'if (ev.matches && playing) stopPlay(false);';
+      return { html: h.replace(target, '// ignore reduced-motion preference changes'), matched: h.includes(target) };
+    }, 'motion-interrupt', 1, /^prefers-reduced-motion contract failed \(\{"stoppedNow":false,/);
 
     const t15Passed = rScenRenderP1.status === 0
       && rScenCheckP1.status === 'PASS'
@@ -4323,6 +4393,7 @@ const runSuite = async host => {
       && scenBadJsonRes.status === 2
       && scenSingleRes.status === 1
       && scenOutAliasRes.status === 2
+      && ignoredReducedMotion.ok
       && scenNegs.every(n => n.ok);
 
     record(
@@ -4338,6 +4409,7 @@ const runSuite = async host => {
         rLcDocViolations: rLcDocCheck?.violations ?? [],
         rLcDocStatus: rLcDocCheck?.status ?? 'FAIL',
         cliExits: { badJson: scenBadJsonRes.status, singleStep: scenSingleRes.status, outAlias: scenOutAliasRes.status },
+        ignoredReducedMotion,
         negs: scenNegs,
       },
     );
