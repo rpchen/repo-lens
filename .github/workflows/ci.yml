@@ -85,7 +85,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify all 5 bundled gallery diagrams and the report demo
+      - name: Verify gallery diagrams individually and in a batch, then check the report demo
         shell: bash
         env:
           LIVE_DIAGRAM_TRACE_FILE: ${{ runner.temp }}/smoke-cdp.jsonl
@@ -105,6 +105,14 @@ jobs:
           for t in flow class lifecycle sequence scenario; do
             check "gallery $t" ./skills/live-diagram/scripts/cli.mjs check "$t" "./docs/gallery/diagrams/${t}.html"
           done
+          batch_started=$(date +%s)
+          check "batch x5" ./skills/live-diagram/scripts/cli.mjs check-batch \
+            --item flow ./docs/gallery/diagrams/flow.html \
+            --item class ./docs/gallery/diagrams/class.html \
+            --item lifecycle ./docs/gallery/diagrams/lifecycle.html \
+            --item sequence ./docs/gallery/diagrams/sequence.html \
+            --item scenario ./docs/gallery/diagrams/scenario.html
+          echo "batch x5 wall clock: $(( $(date +%s) - batch_started ))s"
           check "report demo" ./skills/repo-product-research/scripts/check-report-browser.mjs ./docs/gallery/report-demo.html
           echo "=== Browser smoke summary ==="
           printf '%s\n' "${results[@]}"
@@ -153,6 +161,18 @@ jobs:
           $status = $LASTEXITCODE
           if ($status -ne 0) {
             Get-Content "$env:RESULT_DIR/stderr.log" -Tail 60
+            try {
+              $receipt = Get-Content -Raw "$env:RESULT_DIR/receipt.json" -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+              $failures = @($receipt.results) + @($receipt.geometryResults) |
+                Where-Object { $_ -and $_.passed -ne $true } | Select-Object -First 20
+              foreach ($failure in $failures) {
+                $summary = if ($null -ne $failure.detail) { ConvertTo-Json -InputObject $failure.detail -Compress -Depth 8 -WarningAction SilentlyContinue } else { '' }
+                $summary = $summary.Substring(0, [Math]::Min(500, $summary.Length))
+                Write-Output ("[FAIL] {0} - {1}" -f $failure.name, $summary)
+              }
+            } catch {
+              Write-Output 'Could not read regression receipt; see the uploaded diagnostics.'
+            }
             exit $status
           }
           $receipt = Get-Content -Raw "$env:RESULT_DIR/receipt.json" | ConvertFrom-Json
@@ -174,6 +194,7 @@ jobs:
           name: browser-trace-${{ matrix.suite }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/regression/cdp.jsonl
           retention-days: 7
+          if-no-files-found: ignore
 
   browser-regression-coverage:
     name: Browser Regression Coverage

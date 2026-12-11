@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Regression: original PASS, relocated stale FAIL, rebased PASS, plus URL/path edges."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,9 +46,11 @@ def write_metadata(report, evidence, manifest, package_name, evidence_report):
     }, indent=2), encoding="utf-8")
 
 
-def run_audit(report, cwd, metadata=True):
+def run_audit(report, cwd, metadata=True, manifest=None):
     command = [sys.executable, str(SCRIPT), str(report), "--json"]
-    if metadata:
+    if manifest is not None:
+        command += ["--manifest", str(manifest)]
+    elif metadata:
         if report.parent.name == "docs":
             command += ["--manifest", str(report.parent / "pdlc-report/manifest.json"), "--evidence", str(report.parent / "pdlc-report/evidence.json")]
         else:
@@ -58,22 +63,21 @@ def run_audit(report, cwd, metadata=True):
     return proc.returncode, result
 
 
-def edge_cases(root):
+def edge_cases(root, pool):
     edge = root / "edge"
     (edge / "assets").mkdir(parents=True)
     for name in ("light.png", "dark.png"):
         (edge / "assets" / name).write_bytes(PNG)
     report = edge / "report.html"
-    record = {}
+    checks = []
 
     def check(name, content, expected, category=None):
         report.write_text(content, encoding="utf-8")
-        code, result = run_audit(report, root, metadata=False)
-        categories = {failure["category"] for failure in result["failures"]}
-        assert code == (0 if expected == "PASS" else 1) and result["status"] == expected, (name, result)
-        if category:
-            assert category in categories, (name, result)
-        record[name] = {"status": result["status"], "categories": sorted(categories)}
+        # Keep relative URLs and assets identical while subsequent cases mutate edge.
+        snapshot = root / f"edge-{len(checks) + 1:03}"
+        shutil.copytree(edge, snapshot)
+        result = pool.submit(run_audit, snapshot / report.name, root, metadata=False)
+        checks.append((name, expected, category, result))
 
     check("srcset-data-url", '<img src="assets/light.png" srcset="data:image/png;base64,aGVsbG8= 1x, assets/dark.png 2x">', "PASS")
     check("srcset-no-descriptor-missing", '<img srcset="assets/light.png, missing.png 2x">', "FAIL", "asset-missing")
@@ -194,47 +198,62 @@ def edge_cases(root):
     check("cross-file-literal-percent-id-valid", '<a href="other-enc.html#%E6%B5%81">go</a>', "PASS")
     check("same-file-literal-percent-id-valid", '<div id="%E6%B5%81">lit</div><a href="#%E6%B5%81">go</a>', "PASS")
 
-    outside = root / "outside.txt"
-    outside.write_text("outside", encoding="utf-8")
-    drive = outside.drive
-    rooted = outside.as_posix()[len(drive):] if drive else outside.as_posix()
-    drive_relative = f"{drive}outside.txt" if drive else "C:outside.txt"
     report.write_text('<img src="assets/light.png">', encoding="utf-8")
-    manifest = edge / "manifest.json"
-    manifest.write_text(json.dumps({
-        "package": "edge",
-        "report": {"path": "report.html", "sha256": sha(report)},
-        "files": [
-            {"path": "report.html", "sha256": sha(report), "bytes": report.stat().st_size},
-            {"path": rooted, "sha256": sha(outside), "bytes": outside.stat().st_size},
-            {"path": drive_relative, "sha256": sha(outside), "bytes": outside.stat().st_size},
-        ],
-    }), encoding="utf-8")
-    proc = subprocess.run([sys.executable, str(SCRIPT), str(report), "--manifest", str(manifest), "--json"], cwd=root, text=True, capture_output=True)
-    result = json.loads(proc.stdout)
-    categories = {failure["category"] for failure in result["failures"]}
-    assert proc.returncode == 1 and "manifest-file-path" in categories, result
-    record["windows-outside-paths"] = {"status": result["status"], "categories": sorted(categories)}
 
-    link = edge / "outside-link.txt"
-    try:
-        link.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        record["symlink-outside"] = {"status": "U", "reason": "symlink creation unavailable"}
-    else:
+    def outside_fixture(name):
+        work = root / name
+        package = work / "edge"
+        shutil.copytree(edge, package)
+        outside = work / "outside.txt"
+        outside.write_text("outside", encoding="utf-8")
+        return work, package, outside
+
+    def check_manifest(name, work, package, paths, category):
+        report = package / "report.html"
+        outside = work / "outside.txt"
+        manifest = package / "manifest.json"
         manifest.write_text(json.dumps({
             "package": "edge",
             "report": {"path": "report.html", "sha256": sha(report)},
             "files": [
                 {"path": "report.html", "sha256": sha(report), "bytes": report.stat().st_size},
-                {"path": link.name, "sha256": sha(outside), "bytes": outside.stat().st_size},
+                *({"path": path, "sha256": sha(outside), "bytes": outside.stat().st_size} for path in paths),
             ],
         }), encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(SCRIPT), str(report), "--manifest", str(manifest), "--json"], cwd=root, text=True, capture_output=True)
-        result = json.loads(proc.stdout)
+        result = pool.submit(run_audit, report, work, manifest=manifest)
+        checks.append((name, None, category, result))
+
+    work, package, outside = outside_fixture("win-outside")
+    drive = outside.drive
+    rooted = outside.as_posix()[len(drive):] if drive else outside.as_posix()
+    drive_relative = f"{drive}outside.txt" if drive else "C:outside.txt"
+    check_manifest("windows-outside-paths", work, package, [rooted, drive_relative], "manifest-file-path")
+
+    work, package, outside = outside_fixture("sym-outside")
+    link = package / "outside-link.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        symlink_available = False
+    else:
+        symlink_available = True
+        check_manifest("symlink-outside", work, package, [link.name], "manifest-file-outside")
+    return checks, symlink_available
+
+
+def edge_results(checks, symlink_available):
+    record = {}
+    for name, expected, category, future in checks:
+        code, result = future.result()
         categories = {failure["category"] for failure in result["failures"]}
-        assert proc.returncode == 1 and "manifest-file-outside" in categories, result
-        record["symlink-outside"] = {"status": result["status"], "categories": sorted(categories)}
+        assert code == (0 if expected == "PASS" else 1), (name, result)
+        if expected:
+            assert result["status"] == expected, (name, result)
+        if category:
+            assert category in categories, (name, result)
+        record[name] = {"status": result["status"], "categories": sorted(categories)}
+    if not symlink_available:
+        record["symlink-outside"] = {"status": "U", "reason": "symlink creation unavailable"}
     return record
 
 
@@ -242,10 +261,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    workers = 1 if os.environ.get("LD_TEST_CONCURRENCY") == "1" else args.workers
     args.work_dir.mkdir(parents=True, exist_ok=True)
     record = {}
-    with tempfile.TemporaryDirectory(prefix="delivery-audit-", dir=args.work_dir) as temp:
+    with (tempfile.TemporaryDirectory(prefix="delivery-audit-", dir=args.work_dir) as temp,
+          ThreadPoolExecutor(max_workers=workers) as pool):
         root = Path(temp)
 
         original = root / "original/package"
@@ -255,9 +279,7 @@ def main():
         (original / "assets/light.png").write_bytes(PNG)
         (original / "assets/dark.png").write_bytes(PNG)
         write_metadata(report, original / "evidence.json", original / "manifest.json", "package", "report.html")
-        code, result = run_audit(report, root / "original")
-        assert code == 0 and result["status"] == "PASS", result
-        record["original"] = result
+        original_result = pool.submit(run_audit, report, root / "original")
 
         broken = root / "broken/docs"
         assets = broken / "pdlc-report/assets"
@@ -268,15 +290,7 @@ def main():
             (assets / name).write_bytes((original / "assets" / name).read_bytes())
         (broken / "pdlc-report/evidence.json").write_bytes((original / "evidence.json").read_bytes())
         (broken / "pdlc-report/manifest.json").write_bytes((original / "manifest.json").read_bytes())
-        code, result = run_audit(report, root / "broken")
-        categories = {failure["category"] for failure in result["failures"]}
-        details = [failure["detail"] for failure in result["failures"]]
-        assert code == 1 and result["status"] == "FAIL", result
-        assert {"asset-missing", "evidence-report", "manifest-report"} <= categories, result
-        assert any("data-dark" in detail for detail in details), result
-        assert any("srcset" in detail for detail in details), result
-        assert any("object[data]" in detail for detail in details), result
-        record["relocated_stale"] = result
+        broken_result = pool.submit(run_audit, report, root / "broken")
 
         fixed = root / "fixed/docs"
         assets = fixed / "pdlc-report/assets"
@@ -286,15 +300,31 @@ def main():
         for name in ("light.png", "dark.png"):
             (assets / name).write_bytes(PNG)
         write_metadata(report, fixed / "pdlc-report/evidence.json", fixed / "pdlc-report/manifest.json", "docs", "../report.html")
-        code, result = run_audit(report, root / "fixed")
+        fixed_result = pool.submit(run_audit, report, root / "fixed")
+        checks, symlink_available = edge_cases(root, pool)
+
+        code, result = original_result.result()
+        assert code == 0 and result["status"] == "PASS", result
+        record["original"] = result
+        code, result = broken_result.result()
+        categories = {failure["category"] for failure in result["failures"]}
+        details = [failure["detail"] for failure in result["failures"]]
+        assert code == 1 and result["status"] == "FAIL", result
+        assert {"asset-missing", "evidence-report", "manifest-report"} <= categories, result
+        assert any("data-dark" in detail for detail in details), result
+        assert any("srcset" in detail for detail in details), result
+        assert any("object[data]" in detail for detail in details), result
+        record["relocated_stale"] = result
+
+        code, result = fixed_result.result()
         assert code == 0 and result["status"] == "PASS", result
         record["relocated_rebased"] = result
-        record["edge_cases"] = edge_cases(root)
+        record["edge_cases"] = edge_results(checks, symlink_available)
 
     output = {"status": "PASS", "sequence": ["original PASS", "relocated stale FAIL", "relocated rebased PASS"], "results": record}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"status": "PASS", "sequence": output["sequence"], "edgeCases": list(record["edge_cases"]), "output": str(args.output)}, ensure_ascii=False, indent=2))
+    print(json.dumps({"status": "PASS", "sequence": output["sequence"], "edgeCases": list(record["edge_cases"]), "output": str(args.output), "workers": workers}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

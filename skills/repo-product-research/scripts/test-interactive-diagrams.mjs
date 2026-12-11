@@ -217,9 +217,6 @@ async function runBrowserCheck(reportPath, extraArgs = [], cwd = workRoot, maxBu
       stderrTail: stderr.slice(-4000),
     };
     browserDiagnostics.push(diag);
-    if (env && process.env.LD_TEST_COORDINATOR === '1' && process.connected) {
-      process.send({ regression: 'browser-diagnostic', finishedAt, diag, violations: json?.violations }, () => {});
-    }
   }
   return { status: res.status, pid: res.pid, elapsedMs, stdout, stderr, json, diag };
 }
@@ -236,7 +233,7 @@ with zipfile.ZipFile(p, 'w') as zf:
   if (r.status !== 0) throw new Error(`zip failed: ${r.stderr}`);
 }
 
-const workRoot = mkdtempSync(join(tmpdir(), 'rpr-interactive-test-'));
+const workRoot = options.shardPlan ? null : mkdtempSync(join(tmpdir(), 'rpr-interactive-test-'));
 let suiteReceipt;
 let browserVersion;
 
@@ -322,28 +319,31 @@ const run = async host => {
     }
   });
 
-  // 1. Create tiny git repo source
-  const gitRoot = resolve(workRoot, 'repo-git');
-  mkdirSync(resolve(gitRoot, 'src'), { recursive: true });
-  writeFileSync(resolve(gitRoot, 'src/app.ts'), 'export function start() {\n  return runStep(1);\n}\nexport function runStep(n: number) {\n  return n + 1;\n}\n', 'utf8');
-  const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
-  for (const args of [['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
-    const r = await runProcessAsync('git', ['-C', gitRoot, ...args], { env: gitEnv, encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+  let gitRoot, gitEnv, gitRev, gitSource, archRoot, archSource, skillId;
+  if (!options.shardPlan) {
+    // 1. Create tiny git repo source
+    gitRoot = resolve(workRoot, 'repo-git');
+    mkdirSync(resolve(gitRoot, 'src'), { recursive: true });
+    writeFileSync(resolve(gitRoot, 'src/app.ts'), 'export function start() {\n  return runStep(1);\n}\nexport function runStep(n: number) {\n  return n + 1;\n}\n', 'utf8');
+    gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
+    for (const args of [['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
+      const r = await runProcessAsync('git', ['-C', gitRoot, ...args], { env: gitEnv, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    }
+    gitRev = (await runProcessAsync('git', ['-C', gitRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim();
+    gitSource = { id: 'demo', kind: 'git', root: gitRoot, revision: gitRev, origin: 'https://example.com/org/demo.git', repoWeb: 'https://example.com/org/demo' };
+
+    // 2. Create outside-package fixed archive source
+    archRoot = resolve(workRoot, 'archive-extracted');
+    mkdirSync(resolve(archRoot, 'pkg'), { recursive: true });
+    const archFileContent = 'line1\nline2\nline3\nline4\n';
+    writeFileSync(resolve(archRoot, 'pkg/worker.js'), archFileContent, 'utf8');
+    const archZip = resolve(workRoot, 'demo-1.0.0.zip');
+    await makeZipArchive(archZip, { 'pkg/worker.js': archFileContent });
+    archSource = { id: 'arch', kind: 'archive', archive: archZip, root: archRoot, version: '1.0.0', sha256: sha256File(archZip) };
+
+    skillId = computeSkillIdentity(skillRoot);
   }
-  const gitRev = (await runProcessAsync('git', ['-C', gitRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim();
-  const gitSource = { id: 'demo', kind: 'git', root: gitRoot, revision: gitRev, origin: 'https://example.com/org/demo.git', repoWeb: 'https://example.com/org/demo' };
-
-  // 2. Create outside-package fixed archive source
-  const archRoot = resolve(workRoot, 'archive-extracted');
-  mkdirSync(resolve(archRoot, 'pkg'), { recursive: true });
-  const archFileContent = 'line1\nline2\nline3\nline4\n';
-  writeFileSync(resolve(archRoot, 'pkg/worker.js'), archFileContent, 'utf8');
-  const archZip = resolve(workRoot, 'demo-1.0.0.zip');
-  await makeZipArchive(archZip, { 'pkg/worker.js': archFileContent });
-  const archSource = { id: 'arch', kind: 'archive', archive: archZip, root: archRoot, version: '1.0.0', sha256: sha256File(archZip) };
-
-  const skillId = computeSkillIdentity(skillRoot);
 
   // Helper to build a clean isolated fixture case
   let caseCounter = 0;
@@ -3028,17 +3028,21 @@ const run = async host => {
     return scenarioReplace(html, re, update);
   }
 
-  const scenarioFixture = buildFixture({ withArchify: false, withInteractive: true, useArchiveInChild: true });
-  const scenarioBuildIn = resolve(scenarioFixture.caseDir, 'scenario-build.json');
-  const scenarioBuiltCfg = resolve(scenarioFixture.caseDir, 'scenario-check.json');
-  const scenarioManifest = {
-    report: 'pkg/report.html',
-    sources: [gitSource, archSource],
-    diagrams: [],
-    interactiveDiagrams: [{ id: 'core-flow', html: 'pkg/diagrams/core-flow.html', kind: 'scenario' }],
-    workspaceMaterials: [],
-    includeExpectedIdentity: true,
-  };
+  let scenarioFixture, scenarioBuildIn, scenarioBuiltCfg, scenarioManifest;
+  if (!options.shardPlan) {
+    scenarioFixture = buildFixture({ withArchify: false, withInteractive: true, useArchiveInChild: true });
+    scenarioBuildIn = resolve(scenarioFixture.caseDir, 'scenario-build.json');
+    scenarioBuiltCfg = resolve(scenarioFixture.caseDir, 'scenario-check.json');
+    scenarioManifest = {
+      report: 'pkg/report.html',
+      sources: [gitSource, archSource],
+      diagrams: [],
+      interactiveDiagrams: [{ id: 'core-flow', html: 'pkg/diagrams/core-flow.html', kind: 'scenario' }],
+      workspaceMaterials: [],
+      includeExpectedIdentity: true,
+    };
+  }
+
   async function buildScenarioConfig(input, output, cwd) {
     return await runProcessAsync(process.execPath, [buildCfgScript, input, output, '--skill-root', skillRoot], { cwd, encoding: 'utf8' });
   }
@@ -3485,9 +3489,9 @@ const run = async host => {
       violations.some(v => v.check === 'interactive-iframe-cross-talk' && v.viewport === 'desktop-1440x900'));
   }, { after: ['scenario-browser-baseline'] });
 
-  const noBrowser = resolve(workRoot, 'scenario-no-browser.exe');
-  scenarioRequire(!existsSync(noBrowser), 'missing-browser mutation path already exists');
   cases.add("scenario-missing-browser", async (results) => {
+    const noBrowser = resolve(workRoot, 'scenario-no-browser.exe');
+    scenarioRequire(!existsSync(noBrowser), 'missing-browser mutation path already exists');
     await scenarioBrowserNeg(results, 'missing browser stays UNVERIFIED', null, html =>
       scenarioReplace(html, '</body>', '<!-- browser path intentionally missing --></body>'),
     ['--browser', noBrowser], r => r.reason === 'browser-not-found');
@@ -4167,5 +4171,5 @@ try {
     process.exitCode = suiteReceipt.cancelled || failed.length ? 1 : 0;
   }
 } finally {
-  rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  if (workRoot) rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

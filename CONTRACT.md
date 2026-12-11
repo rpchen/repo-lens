@@ -18,7 +18,7 @@ This document defines the stable interface contract between the two companion sk
 {
   "status": "OK",
   "skill": "live-diagram",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "contractVersion": "1.0.0",
   "types": ["flow", "class", "lifecycle", "sequence", "scenario"]
 }

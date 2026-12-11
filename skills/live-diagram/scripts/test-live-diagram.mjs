@@ -24,10 +24,11 @@ import {
   existsSync, readdirSync, linkSync, cpSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { dirname, resolve, join, parse, relative } from 'node:path';
+import { basename, dirname, resolve, join, parse, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createCaseRegistry, mapSeries, parseSuiteArgs, runProcessAsync, systemTempDirectory } from './lib/regression-suite.mjs';
+import { createCaseRegistry, mapSeries, parseSuiteArgs, regressionTempDirs, runProcessAsync, systemTempDirectory } from './lib/regression-suite.mjs';
 import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -42,7 +43,7 @@ import { renderSequenceDiagram } from './render-sequence.mjs';
 import { verifyScenarioDiagram as origVerifyScenarioDiagram } from './check-scenario.mjs';
 import { renderScenarioDiagram } from './render-scenario.mjs';
 import { runGeometryRegressions } from './test-geometry-regressions.mjs';
-import { DIAGRAM_REGISTRY } from './cli.mjs';
+import { DIAGRAM_REGISTRY, buildMissingDiagramReceipt, executeBatchItems } from './cli.mjs';
 import * as cdpBrowser from './lib/cdp-browser.mjs';
 import { buildV3Citation } from './lib/citation.mjs';
 
@@ -57,6 +58,7 @@ const verifyScenarioDiagram = (p, o = {}) => origVerifyScenarioDiagram(p, { host
 let geometryResults;
 let geometrySchedule;
 let hostLifecycle;
+const childBrowserCleanup = [];
 const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(here, '..');
 const cliScript = resolve(here, 'cli.mjs');
@@ -83,12 +85,30 @@ function sha256Text(t) {
 }
 
 async function runNodeAsync(script, args, opts = {}) {
-  const res = await runProcessAsync(process.execPath, [script, ...args], {
-    encoding: 'utf8',
-    cwd: opts.cwd ?? skillRoot,
-    env: opts.env ?? process.env,
-    maxBuffer: 20 * 1024 * 1024,
-  });
+  let env = opts.env ?? process.env;
+  const command = basename(script);
+  const browserCheck = command === 'cli.mjs' ? ['check', 'check-batch'].includes(args[0])
+    : /^check-(flow|class|lifecycle|sequence|scenario|report-browser)\.mjs$/.test(command);
+  const usesSuiteTemp = ['TEMP', 'TMP', 'TMPDIR'].every(key => env[key] === process.env[key]);
+  // Serial groups bypass the scheduler's shared subprocess TEMP. Give each
+  // browser child a root the suite can reclaim after the child has exited.
+  const temp = browserCheck && usesSuiteTemp ? mkdtempSync(join(tmpdir(), 'ld-regression-children-')) : null;
+  if (temp) env = { ...env, TEMP: temp, TMP: temp, TMPDIR: temp };
+  let res;
+  try {
+    res = await runProcessAsync(process.execPath, [script, ...args], {
+      encoding: 'utf8',
+      cwd: opts.cwd ?? skillRoot,
+      env,
+      maxBuffer: 20 * 1024 * 1024,
+    });
+  } finally {
+    if (temp) {
+      const remainingBeforeCleanup = regressionTempDirs(temp);
+      if (remainingBeforeCleanup.length) childBrowserCleanup.push({ command, args, remainingBeforeCleanup });
+      await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+  }
   let json = null;
   try {
     json = JSON.parse((res.stdout || '').trim());
@@ -439,7 +459,7 @@ const runSuite = async host => {
     const expectedVersion = {
       status: 'OK',
       skill: 'live-diagram',
-      version: '1.6.1',
+      version: '1.7.0',
       contractVersion: '1.0.0',
       types: Object.keys(DIAGRAM_REGISTRY),
     };
@@ -2589,6 +2609,7 @@ const runSuite = async host => {
   // cannot accidentally satisfy their expected popover-usability receipt.
   const t13PopoverNegative = entry => entry[2] === 'popover-usability';
 
+  // Like the sensitive checks in check-batch, the 90 ms popover sweep needs exclusive browser access.
   cases.add("T13/fast-sweep", async (results, workRoot) => {
     const record = resultRecorder(results);
     const makeLifecycleSpec = ({
@@ -4815,6 +4836,218 @@ const runSuite = async host => {
     });
   }, { serial: true });
 
+  cases.add('check-batch', async (results, workRoot) => {
+    const record = resultRecorder(results);
+    async function expect(name, verify) {
+      try {
+        record(name, true, await verify());
+      } catch (error) {
+        record(name, false, { error: error.message, stack: error.stack });
+      }
+    }
+    function referenceSpec(type) {
+      const doc = readFileSync(resolve(skillRoot, 'references', type + '.md'), 'utf8');
+      return JSON.parse(doc.match(/## 3\.[^\r\n]*[\r\n]+```json[\r\n]+([\s\S]*?)[\r\n]+```/)[1]);
+    }
+
+    const specs = {
+      flow: makeCleanFlowSpec(),
+      class: makeCleanClassSpec(),
+      lifecycle: referenceSpec('lifecycle'),
+      sequence: makeSequenceSpec(),
+      scenario: referenceSpec('scenario'),
+    };
+    const items = Object.entries(specs).map(([type, spec]) => {
+      const diagramPath = join(workRoot, type + '.html');
+      writeFileSync(diagramPath, DIAGRAM_REGISTRY[type].render(spec, { outputDir: workRoot }).html);
+      return { type, diagramPath };
+    });
+    const [flow] = items;
+    const expectedFailure = { type: 'scenario', diagramPath: join(workRoot, 'ignore-reduced-motion.html') };
+    const scenarioHtml = readFileSync(items.at(-1).diagramPath, 'utf8');
+    const scenarioMutation = scenarioHtml.replace('if (ev.matches && playing) stopPlay(false);', '// ignore reduced-motion preference changes');
+    assert.notEqual(scenarioMutation, scenarioHtml, 'T15 mutation must change the HTML');
+    writeFileSync(expectedFailure.diagramPath, scenarioMutation);
+    const missing = { type: 'sequence', diagramPath: join(workRoot, 'missing.html') };
+    const directory = { type: 'flow', diagramPath: workRoot };
+    const fileArgs = entries => entries.flatMap(({ type, diagramPath }) => ['--item', type, diagramPath]);
+
+    async function batch(args, traceTag) {
+      const trace = join(workRoot, 'batch-' + traceTag + '.jsonl');
+      const env = { ...process.env, LIVE_DIAGRAM_HOST: 'shared', LIVE_DIAGRAM_TRACE_FILE: trace };
+      const output = await runNodeAsync(cliScript, ['check-batch', ...args], { env });
+      const spans = existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+      assert.ok(output.json, output.stderr || output.stdout);
+      return { ...output, launches: spans.filter(span => span.kind === 'launch').length };
+    }
+
+    await expect('B1 check-batch: five diagrams pass in input order with one browser host', async () => {
+      const output = await batch(fileArgs(items), 'positive');
+      const receipt = output.json;
+      assert.equal(output.status, 0, JSON.stringify(receipt.results.filter(item => item.exitCode)));
+      assert.deepEqual(receipt.results.map(({ type, diagramPath }) => ({ type, diagramPath })), items);
+      assert.deepEqual(receipt.results.map(item => item.exitCode), [0, 0, 0, 0, 0]);
+      assert.equal(receipt.host.stats.launches, 1);
+      assert.equal(receipt.host.stats.contextFallbacks, 0);
+      assert.equal(receipt.host.stats.restarts, 0);
+      assert.ok(receipt.host.close.exited && receipt.host.close.profileRemoved);
+      assert.equal(output.launches, 1);
+      return { host: receipt.host, browser: receipt.browser, launches: output.launches };
+    });
+
+    await expect('B2 check-batch: mixed inputs retain native missing receipts and run the remaining checks', async () => {
+      const output = await batch(fileArgs([flow, missing, directory, expectedFailure]), 'mixed');
+      assert.equal(output.status, 2);
+      assert.deepEqual(output.json.results.map(item => item.exitCode), [0, 2, 2, 1]);
+      assert.equal(output.json.results[2].receipt.reason, 'invalid-input-path');
+      assert.equal(output.launches, 1);
+      for (const { type } of items) {
+        const native = await runNodeAsync(cliScript, ['check', type, missing.diagramPath]);
+        assert.equal(native.status, 2);
+        assert.deepEqual(buildMissingDiagramReceipt(type, missing.diagramPath), native.json);
+      }
+      assert.deepEqual(output.json.results[1].receipt, buildMissingDiagramReceipt(missing.type, missing.diagramPath));
+      return { exit: output.status, launches: output.launches, results: output.json.results.map(item => item.exitCode) };
+    });
+
+    await expect('B3 check-batch: a checked failure returns exit 1 when every item is verified', async () => {
+      const output = await batch(fileArgs([flow, expectedFailure]), 'failure');
+      assert.equal(output.status, 1);
+      assert.equal(output.json.status, 'FAIL');
+      assert.equal(output.json.unverified, 0);
+      assert.deepEqual(output.json.results.map(item => item.exitCode), [0, 1]);
+      assert.ok(output.json.results[1].receipt.violations.some(v => v.check === 'motion-interrupt'));
+      return { exit: output.status, violation: 'motion-interrupt' };
+    });
+
+    await expect('B4 check-batch: rejected, missing, non-regular and unreadable inputs start no browser', async () => {
+      const absentBrowser = join(workRoot, 'missing-browser');
+      const trials = [
+        [['--item', 'constructor', flow.diagramPath], 'unknown-diagram-type'],
+        [[...fileArgs([flow]), '--concurrency', '6'], 'invalid-cli-args'],
+        [[...fileArgs([flow]), '--browser', absentBrowser, '--browser', absentBrowser], 'invalid-cli-args'],
+        [[...fileArgs([flow]), '--out', flow.diagramPath], 'output-aliases-input'],
+      ];
+      for (const [index, [args, reason]] of trials.entries()) {
+        const output = await batch(args, 'preflight-' + index);
+        assert.equal(output.status, 2);
+        assert.equal(output.json.reason, reason);
+        assert.equal(output.launches, 0);
+        assert.ok(!Object.hasOwn(output.json, 'results'));
+      }
+      for (const [index, entries] of [[directory, directory], [missing, missing], [directory, missing]].entries()) {
+        const output = await batch([...fileArgs(entries), '--browser', absentBrowser], 'non-runnable-' + index);
+        assert.equal(output.status, 2);
+        assert.equal(output.json.command, 'check-batch');
+        assert.equal(output.json.concurrency, 0);
+        assert.equal(output.json.browser, null);
+        assert.deepEqual(output.json.host, { mode: 'none' });
+        assert.equal(output.launches, 0);
+        assert.equal(output.json.results.length, entries.length);
+      }
+      const appearing = { type: 'sequence', diagramPath: join(workRoot, 'appeared.html') };
+      const never = async () => assert.fail('non-runnable item triggered a browser operation');
+      const result = await executeBatchItems([flow, appearing], {
+        stat(path) {
+          if (path === flow.diagramPath) return { isFile: () => true };
+          writeFileSync(path, scenarioHtml);
+          throw Object.assign(new Error('observed as missing'), { code: 'ENOENT' });
+        },
+        open() { throw Object.assign(new Error('denied reading diagram'), { code: 'EACCES' }); },
+        createHost: never,
+        check: never,
+      });
+      assert.equal(result.status, 'UNVERIFIED');
+      assert.deepEqual(result.host, { mode: 'none' });
+      assert.equal(result.results[0].receipt.reason, 'input-unreadable');
+      assert.deepEqual(result.results[1].receipt, buildMissingDiagramReceipt(appearing.type, appearing.diagramPath));
+      assert.ok(existsSync(appearing.diagramPath));
+      const unavailable = await batch([...fileArgs([missing, flow]), '--browser', absentBrowser], 'open-failure');
+      assert.equal(unavailable.status, 2);
+      assert.equal(unavailable.json.reason, 'browser-not-found');
+      assert.equal(unavailable.launches, 0);
+      assert.deepEqual(unavailable.json.results[0].receipt, buildMissingDiagramReceipt(missing.type, missing.diagramPath));
+      assert.equal(unavailable.json.results[1].receipt.reason, 'browser-not-found');
+      return { zeroLaunchProbes: 8, unavailable: unavailable.json.host };
+    });
+
+    await expect('B5 check-batch: receipt equivalence, output errors and sensitive lane isolation', async () => {
+      const source = readFileSync(flow.diagramPath);
+      const alias = join(workRoot, 'late-alias.json');
+      const outPath = join(workRoot, 'receipt.json');
+      const stub = { browserExe: 'fixture-browser', stats: () => ({ launches: 1 }),
+        close: async () => ({ exited: true, profileRemoved: true }) };
+      const raw = { status: 'PASS', violations: [], untouched: { source: 'test checker' } };
+      const starts = [];
+      const intervals = new Map();
+      let event = 0;
+      let letRegularFinish;
+      const regularReady = new Promise(resolve => { letRegularFinish = resolve; });
+      const regularOrder = ['scenario', 'flow', 'class'];
+      const sensitiveOrder = ['lifecycle', 'sequence'];
+      const probed = await executeBatchItems(items, {
+        concurrency: 3,
+        createHost: async () => stub,
+        check: async (item, opts) => {
+          assert.equal(opts.host, stub);
+          assert.equal(opts.browserPath, stub.browserExe);
+          starts.push(item.type);
+          const started = ++event;
+          if (regularOrder.includes(item.type)) {
+            if (starts.filter(type => regularOrder.includes(type)).length === 2) letRegularFinish();
+            // A timer lets a broken serial scheduler finish and fail the overlap assertion.
+            let timer;
+            try {
+              await Promise.race([regularReady, new Promise(resolve => { timer = setTimeout(resolve, 100); })]);
+            } finally {
+              clearTimeout(timer);
+            }
+          } else {
+            await Promise.resolve();
+          }
+          intervals.set(item.type, [started, ++event]);
+          return raw;
+        },
+        outPath,
+        cold: false,
+      });
+      assert.equal(probed.status, 'PASS');
+      assert.deepEqual(starts, [...regularOrder, ...sensitiveOrder]);
+      assert.ok(intervals.get('scenario')[1] > intervals.get('flow')[0], 'regular checks must overlap');
+      for (const type of sensitiveOrder) {
+        const [start, finish] = intervals.get(type);
+        for (const [other, [otherStart, otherFinish]] of intervals) {
+          if (other === type) continue;
+          assert.ok(finish < otherStart || otherFinish < start, type + ' overlapped with ' + other);
+        }
+      }
+      assert.deepEqual(JSON.parse(readFileSync(outPath, 'utf8')), probed);
+      assert.deepEqual(probed.results.map(item => item.receipt), items.map(() => raw));
+      const fake = { cold: false, createHost: async () => stub, check: async () => raw };
+      const lateAlias = await executeBatchItems([flow], { ...fake, outPath: alias, check: async () => {
+        linkSync(flow.diagramPath, alias);
+        return raw;
+      } });
+      assert.equal(lateAlias.reason, 'output-aliases-input');
+      assert.equal(lateAlias.status, 'UNVERIFIED');
+      assert.deepEqual(readFileSync(flow.diagramPath), source);
+      assert.deepEqual(lateAlias.results.map(item => item.receipt), [raw]);
+      const unwritable = await executeBatchItems([flow], { ...fake, outPath: workRoot });
+      assert.equal(unwritable.reason, 'output-write-failed');
+      assert.deepEqual(unwritable.results.map(item => item.receipt), [raw]);
+      const closeFailure = await executeBatchItems([flow], {
+        ...fake, createHost: async () => ({ ...stub, close() { throw new Error('fixture close failed'); } }),
+      });
+      assert.equal(closeFailure.reason, 'host-close-failed');
+      assert.equal(closeFailure.host.closeError, 'fixture close failed');
+      assert.equal(closeFailure.host.close, null);
+      assert.equal(closeFailure.passed, 1);
+      assert.deepEqual(closeFailure.results.map(item => item.receipt), [raw]);
+      return { starts, intervals: Object.fromEntries(intervals), lateAlias: lateAlias.reason,
+        unwritable: unwritable.reason, closeFailure: closeFailure.reason };
+    });
+  }, { serial: true, cost: 70 });
+
   if (options.shardPlan) console.log(JSON.stringify(cases.planShards(options.shardPlan)));
   else suiteReceipt = await cases.run(options);
 };
@@ -4840,6 +5073,7 @@ console.log(JSON.stringify({
   geometrySchedule,
   ...(options.shard && { shard: options.shard, browserVersion }),
   subprocessTemp,
+  ...(childBrowserCleanup.length && { childBrowserCleanup }),
   hostLifecycle,
 }, null, 2));
-process.exit(allPassed ? 0 : 1);
+process.exitCode = allPassed ? 0 : 1;
