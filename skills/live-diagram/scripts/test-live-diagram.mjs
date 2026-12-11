@@ -26,27 +26,37 @@ import {
 import { rm } from 'node:fs/promises';
 import { dirname, resolve, join, parse, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { createCaseRegistry, mapSeries, parseSuiteArgs, runProcessAsync, systemTempDirectory } from './lib/regression-suite.mjs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import { renderFlowDiagram } from './render-flow.mjs';
-import { verifyFlowGeometry } from './check-flow.mjs';
+import { verifyFlowGeometry as origVerifyFlowGeometry } from './check-flow.mjs';
 import { renderClassDiagram } from './render-class.mjs';
-import { verifyClassDiagramLayout } from './check-class.mjs';
+import { verifyClassDiagramLayout as origVerifyClassDiagramLayout } from './check-class.mjs';
 import { renderLifecycleDiagram } from './render-lifecycle.mjs';
-import { verifyLifecycleDiagram } from './check-lifecycle.mjs';
-import { verifySequenceDiagram } from './check-sequence.mjs';
+import { verifyLifecycleDiagram as origVerifyLifecycleDiagram } from './check-lifecycle.mjs';
+import { verifySequenceDiagram as origVerifySequenceDiagram } from './check-sequence.mjs';
 import { renderSequenceDiagram } from './render-sequence.mjs';
-import { verifyScenarioDiagram } from './check-scenario.mjs';
+import { verifyScenarioDiagram as origVerifyScenarioDiagram } from './check-scenario.mjs';
 import { renderScenarioDiagram } from './render-scenario.mjs';
 import { runGeometryRegressions } from './test-geometry-regressions.mjs';
 import { DIAGRAM_REGISTRY } from './cli.mjs';
 import * as cdpBrowser from './lib/cdp-browser.mjs';
 import { buildV3Citation } from './lib/citation.mjs';
 
-const { evalInBrowser, discoverBrowser } = cdpBrowser;
+const { evalInBrowser: originalEval, discoverBrowser, withBrowser } = cdpBrowser;
+let suiteHost;
+const evalInBrowser = (p, expr, o = {}) => originalEval(p, expr, { host: suiteHost, ...o });
+const verifyFlowGeometry = (p, o = {}) => origVerifyFlowGeometry(p, { host: suiteHost, ...o });
+const verifyClassDiagramLayout = (p, o = {}) => origVerifyClassDiagramLayout(p, { host: suiteHost, ...o });
+const verifyLifecycleDiagram = (p, o = {}) => origVerifyLifecycleDiagram(p, { host: suiteHost, ...o });
+const verifySequenceDiagram = (p, o = {}) => origVerifySequenceDiagram(p, { host: suiteHost, ...o });
+const verifyScenarioDiagram = (p, o = {}) => origVerifyScenarioDiagram(p, { host: suiteHost, ...o });
+let geometryResults;
+let geometrySchedule;
+let hostLifecycle;
 const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(here, '..');
 const cliScript = resolve(here, 'cli.mjs');
@@ -72,8 +82,8 @@ function sha256Text(t) {
   return createHash('sha256').update(t, 'utf8').digest('hex');
 }
 
-function runNode(script, args, opts = {}) {
-  const res = spawnSync(process.execPath, [script, ...args], {
+async function runNodeAsync(script, args, opts = {}) {
+  const res = await runProcessAsync(process.execPath, [script, ...args], {
     encoding: 'utf8',
     cwd: opts.cwd ?? skillRoot,
     env: opts.env ?? process.env,
@@ -84,6 +94,10 @@ function runNode(script, args, opts = {}) {
     json = JSON.parse((res.stdout || '').trim());
   } catch {}
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', json };
+}
+
+function checkReceipt(json) {
+  return { status: json.status === 'PASS' ? 0 : json.status === 'FAIL' ? 1 : 2, json };
 }
 
 function makeCleanFlowSpec(overrides = {}) {
@@ -194,12 +208,13 @@ function findRprSkillRoot() {
   return null;
 }
 
-const results = [];
-function record(name, passed, detail = {}) {
-  results.push({ name, passed: Boolean(passed), detail });
+function resultRecorder(results) {
+  return function record(name, passed, detail = {}) {
+    results.push({ name, passed: Boolean(passed), detail });
+  };
 }
 
-async function recordEmbeddedDrawers(type, htmlPath) {
+async function recordEmbeddedDrawers(type, htmlPath, workRoot, record) {
   const hostPath = join(workRoot, 'drawers-' + type + '.html');
   writeFileSync(hostPath, `<!doctype html><title>Embedded drawers</title>
     <iframe id="diagram" style="width:960px;height:480px;border:0"></iframe>
@@ -285,7 +300,7 @@ function readDiagramMotion(type) {
   };
 }
 
-async function recordReducedMotion(type, htmlPath) {
+async function recordReducedMotion(type, htmlPath, record) {
   const scenario = type === 'scenario';
   const emulateMotion = (session, sessionId, value) => session.send('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value }],
@@ -363,27 +378,34 @@ async function recordReducedMotion(type, htmlPath) {
   return { passed, ...detail };
 }
 
+const options = parseSuiteArgs(process.argv.slice(2));
 const workRoot = mkdtempSync(join(tmpdir(), 'live-diagram-test-'));
 
-try {
+let suiteReceipt;
+let browserVersion;
+const runSuite = async host => {
+  const cases = createCaseRegistry(workRoot);
+  suiteHost = host;
+  browserVersion = host?.browserVersion;
   // === T1: Unified CLI types, prototype-safe lookup & error exit/JSON contracts ===
-  {
-    const t = runNode(cliScript, ['types']);
-    const badCmd = runNode(cliScript, ['unknown']);
-    const badType = runNode(cliScript, ['render', 'erd', 'a.json', 'b.html']);
-    const protoRender = runNode(cliScript, ['render', 'toString', 'a.json', 'b.html']);
-    const protoCheck = runNode(cliScript, ['check', 'constructor', 'a.html']);
-    const checkNoType = runNode(cliScript, ['check']);
-    const checkUnknownFlag = runNode(cliScript, ['check', 'flow', 'a.html', '--bogus']);
-    const directFlowBad = runNode(checkFlowScript, ['--bogus']);
-    const directClassBad = runNode(checkClassScript, ['--bogus']);
-    const missingSpec = runNode(cliScript, ['render', 'flow', join(workRoot, 'nope.json'), join(workRoot, 'out.html')]);
+  cases.add("T1", async (results, workRoot) => {
+    const record = resultRecorder(results);
+    const t = await runNodeAsync(cliScript, ['types']);
+    const badCmd = await runNodeAsync(cliScript, ['unknown']);
+    const badType = await runNodeAsync(cliScript, ['render', 'erd', 'a.json', 'b.html']);
+    const protoRender = await runNodeAsync(cliScript, ['render', 'toString', 'a.json', 'b.html']);
+    const protoCheck = await runNodeAsync(cliScript, ['check', 'constructor', 'a.html']);
+    const checkNoType = await runNodeAsync(cliScript, ['check']);
+    const checkUnknownFlag = await runNodeAsync(cliScript, ['check', 'flow', 'a.html', '--bogus']);
+    const directFlowBad = await runNodeAsync(checkFlowScript, ['--bogus']);
+    const directClassBad = await runNodeAsync(checkClassScript, ['--bogus']);
+    const missingSpec = await runNodeAsync(cliScript, ['render', 'flow', join(workRoot, 'nope.json'), join(workRoot, 'out.html')]);
     const badJsonPath = join(workRoot, 'bad.json');
     writeFileSync(badJsonPath, '{not valid json', 'utf8');
-    const badJson = runNode(cliScript, ['render', 'flow', badJsonPath, join(workRoot, 'out.html')]);
+    const badJson = await runNodeAsync(cliScript, ['render', 'flow', badJsonPath, join(workRoot, 'out.html')]);
     const invalidSpecPath = join(workRoot, 'invalid-flow.json');
     writeFileSync(invalidSpecPath, JSON.stringify({ diagramId: 'x', title: 'X', views: [] }), 'utf8');
-    const invalidSpec = runNode(cliScript, ['render', 'flow', invalidSpecPath, join(workRoot, 'out.html')]);
+    const invalidSpec = await runNodeAsync(cliScript, ['render', 'flow', invalidSpecPath, join(workRoot, 'out.html')]);
     const hasTypes = t.status === 0 && t.json?.status === 'OK'
       && Array.isArray(t.json?.types)
       && t.json.types.some(x => x.type === 'flow')
@@ -409,10 +431,11 @@ try {
         invalidSpec: invalidSpec.status,
       },
     );
-  }
+  });
 
   // === Version handshake & shared CDP exports ===
-  {
+  cases.add("version", async (results) => {
+    const record = resultRecorder(results);
     const expectedVersion = {
       status: 'OK',
       skill: 'live-diagram',
@@ -421,12 +444,12 @@ try {
       types: Object.keys(DIAGRAM_REGISTRY),
     };
     for (const alias of ['--version', '-v', 'version']) {
-      const version = runNode(cliScript, [alias]);
+      const version = await runNodeAsync(cliScript, [alias]);
       record(`CLI ${alias}: returns the version handshake`,
         version.status === 0 && isDeepStrictEqual(version.json, expectedVersion),
         { exit: version.status, json: version.json, stderr: version.stderr });
 
-      const extra = runNode(cliScript, [alias, 'extra']);
+      const extra = await runNodeAsync(cliScript, [alias, 'extra']);
       record(`CLI ${alias}: rejects extra arguments on stderr`,
         extra.status === 2 && extra.stdout === '' && extra.stderr.includes('unexpected arguments'),
         { exit: extra.status, stdout: extra.stdout, stderr: extra.stderr });
@@ -445,10 +468,11 @@ try {
     record('CDP browser module provides all seven stable named exports',
       exportNames.every(name => Object.hasOwn(cdpBrowser, name) && exportTypes[name] === 'function'),
       { exportTypes });
-  }
+  });
 
   // === T2: Browser env priority chain & unavailable browser UNVERIFIED (exit 2) ===
-  {
+  cases.add("T2", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const fakeA = join(workRoot, 'fake-a.exe');
     const fakeB = join(workRoot, 'fake-b.exe');
     const fakeC = join(workRoot, 'fake-c.exe');
@@ -477,8 +501,8 @@ try {
       writeFileSync(tmpClass, renderClassDiagram(makeCleanClassSpec()), 'utf8');
 
       const missingExe = join(workRoot, 'no-such-browser.exe');
-      const fRes = runNode(cliScript, ['check', 'flow', tmpFlow, '--browser', missingExe]);
-      const cRes = runNode(cliScript, ['check', 'class', tmpClass, '--browser', missingExe]);
+      const fRes = await runNodeAsync(cliScript, ['check', 'flow', tmpFlow, '--browser', missingExe]);
+      const cRes = await runNodeAsync(cliScript, ['check', 'class', tmpClass, '--browser', missingExe]);
       record(
         'T2: browser discovery priority (--browser > LIVE_DIAGRAM > CHROME > RPR) & unavailable browser returns UNVERIFIED exit 2',
         p1 && p2 && p3 && p4 && fRes.status === 2 && fRes.json?.status === 'UNVERIFIED' && cRes.status === 2 && cRes.json?.status === 'UNVERIFIED',
@@ -490,10 +514,11 @@ try {
         else process.env[k] = v;
       }
     }
-  }
+  }, { serial: true });
 
   // === T3: Flow tri-state citations (no-cite / plain ref / mixed ref+cite / v3-strict) + in-browser popover assertions + #view-<id> deep link + 0 leaked temp profiles ===
-  {
+  cases.add("T3", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const c1 = buildV3Citation(GIT_SOURCE, 'src/ingress.ts', 1, 10).html;
     const c2 = buildV3Citation(GIT_SOURCE, 'src/risk.ts', 11, 20).html;
 
@@ -551,18 +576,23 @@ try {
     const triFlowSpecPath = join(workRoot, 'tri-flow.json');
     const triFlowHtmlPath = join(workRoot, 'tri-flow.html');
     writeFileSync(triFlowSpecPath, JSON.stringify(triFlowSpec, null, 2), 'utf8');
-    const rTri = runNode(cliScript, ['render', 'flow', triFlowSpecPath, triFlowHtmlPath]);
-    await recordReducedMotion('flow', triFlowHtmlPath);
-    await recordEmbeddedDrawers('flow', triFlowHtmlPath);
+    const rTri = await runNodeAsync(cliScript, ['render', 'flow', triFlowSpecPath, triFlowHtmlPath]);
+    await recordReducedMotion('flow', triFlowHtmlPath, record);
+    await recordEmbeddedDrawers('flow', triFlowHtmlPath, workRoot, record);
 
     // Isolated TEMP for 0-leaked-profile verification
-    const isoTemp = mkdtempSync(join(tmpdir(), 'ld-iso-temp-'));
-    const envIso = { ...process.env, TEMP: isoTemp, TMP: isoTemp, TMPDIR: isoTemp };
+    const isoTemp = mkdtempSync(join(systemTempDirectory(), 'ld-iso-temp-'));
+    const envIso = { ...process.env, LIVE_DIAGRAM_HOST: 'cold', TEMP: isoTemp, TMP: isoTemp, TMPDIR: isoTemp };
     const receiptPath = join(workRoot, 'tri-flow.geom.json');
-    const cTri = runNode(cliScript, ['check', 'flow', triFlowHtmlPath, '--out', receiptPath], { env: envIso });
-    const leakedProfiles = readdirSync(isoTemp).filter(n => n.startsWith('live-diagram-'));
-    // Await retryable cleanup while Windows releases Chromium's temporary handles.
-    await rm(isoTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    let cTri;
+    let leakedProfiles;
+    try {
+      cTri = await runNodeAsync(cliScript, ['check', 'flow', triFlowHtmlPath, '--out', receiptPath], { env: envIso });
+      leakedProfiles = readdirSync(isoTemp).filter(n => n.startsWith('live-diagram-'));
+    } finally {
+      // Await retryable cleanup while Windows releases Chromium's temporary handles.
+      await rm(isoTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
 
     // In-browser popover verification for every node (no-cite / plain ref / mixed / strict cite)
     const popInspect = await evalInBrowser(triFlowHtmlPath, `(async () => {
@@ -621,10 +651,11 @@ try {
         && popInspect?.citationMode === 'optional' && n1Ok && n2Ok && n3Ok && n4Ok && hashOk,
       { rTri: rTri.status, cTri: cTri.json?.status, leakedProfiles, popInspect, hashCheck },
     );
-  }
+  }, { serial: true });
 
   // === T4: Flow negative validations (geometry, citation security, v3-strict, archive reportDir mismatch) ===
-  {
+  cases.add("T4", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const dig64 = 'a'.repeat(64);
     const archSrc = { id: 'arch', kind: 'archive', version: '1.0', sha256: dig64, root: 'vendor/arch' };
     const negSpecs = [
@@ -693,25 +724,26 @@ try {
     const docSpecPath = join(workRoot, 'doc-flow.json');
     const docHtmlPath = join(workRoot, 'doc-flow.html');
     writeFileSync(docSpecPath, flowDocJson, 'utf8');
-    const docR = runNode(cliScript, ['render', 'flow', docSpecPath, docHtmlPath]);
-    const docC = runNode(cliScript, ['check', 'flow', docHtmlPath]);
+    const docR = await runNodeAsync(cliScript, ['render', 'flow', docSpecPath, docHtmlPath]);
+    const docC = await runNodeAsync(cliScript, ['check', 'flow', docHtmlPath]);
 
     record(
       'T4: flow negative rejections (v3-strict, XSS/URL, archive reportDir mismatch, geometry) & references/flow.md §3.1 sample PASS',
       outcomes.every(x => x.threw) && docR.status === 0 && docC.status === 0 && docC.json?.status === 'PASS',
       { rejectedCount: outcomes.filter(x => x.threw).length, total: outcomes.length, failures: outcomes.filter(x => !x.threw), docR: docR.status, docC: docC.json?.status },
     );
-  }
+  });
 
   // === T5: Class optional (no-cite + mixed linked/unlinked members + mixed ref+cite item) + dual-viewport check PASS ===
-  {
+  cases.add("T5", async (results, workRoot) => {
+    const record = resultRecorder(results);
     // 5a. Pure zero-citation optional class diagram
     const noCiteClassSpec = makeCleanClassSpec({ diagramId: 'no-cite-class', citationMode: 'optional' });
     const noCiteSpecPath = join(workRoot, 'no-cite-class.json');
     const noCiteHtmlPath = join(workRoot, 'no-cite-class.html');
     writeFileSync(noCiteSpecPath, JSON.stringify(noCiteClassSpec, null, 2), 'utf8');
-    const rNo = runNode(cliScript, ['render', 'class', noCiteSpecPath, noCiteHtmlPath]);
-    const cNo = runNode(cliScript, ['check', 'class', noCiteHtmlPath]);
+    const rNo = await runNodeAsync(cliScript, ['render', 'class', noCiteSpecPath, noCiteHtmlPath]);
+    const cNo = await runNodeAsync(cliScript, ['check', 'class', noCiteHtmlPath]);
 
     // 5b. Mixed class diagram: policy type has plain ref, attr0 has mixed plain ref + strict cite, attr1 has no own cite (inherits type ref), op type & its attr have NO links at all
     const mixedClassSpec = makeCleanClassSpec({ diagramId: 'mixed-class', citationMode: 'optional' });
@@ -723,9 +755,9 @@ try {
     const mixedSpecPath = join(workRoot, 'mixed-class.json');
     const mixedHtmlPath = join(workRoot, 'mixed-class.html');
     writeFileSync(mixedSpecPath, JSON.stringify(mixedClassSpec, null, 2), 'utf8');
-    const rMix = runNode(cliScript, ['render', 'class', mixedSpecPath, mixedHtmlPath]);
-    const cMix = runNode(cliScript, ['check', 'class', mixedHtmlPath]);
-    await recordEmbeddedDrawers('class', mixedHtmlPath);
+    const rMix = await runNodeAsync(cliScript, ['render', 'class', mixedSpecPath, mixedHtmlPath]);
+    const cMix = await runNodeAsync(cliScript, ['check', 'class', mixedHtmlPath]);
+    await recordEmbeddedDrawers('class', mixedHtmlPath, workRoot, record);
 
     // Verify check-class tested multiple trigger categories (mixed + ref + none)
     const cats960 = new Set((cMix.json?.viewports?.[0]?.testedTriggers ?? []).map(t => t.category));
@@ -759,8 +791,8 @@ try {
     const docClassSpecPath = join(workRoot, 'doc-class.json');
     const docClassHtmlPath = join(workRoot, 'doc-class.html');
     writeFileSync(docClassSpecPath, classDocJson, 'utf8');
-    const docCR = runNode(cliScript, ['render', 'class', docClassSpecPath, docClassHtmlPath]);
-    const docCC = runNode(cliScript, ['check', 'class', docClassHtmlPath]);
+    const docCR = await runNodeAsync(cliScript, ['render', 'class', docClassSpecPath, docClassHtmlPath]);
+    const docCC = await runNodeAsync(cliScript, ['check', 'class', docClassHtmlPath]);
 
     const mixedAttrOk = classDomCheck?.mixedAttr?.openBeforeEsc && classDomCheck?.mixedAttr?.closedAfterEsc
       && classDomCheck?.mixedAttr?.links?.length === 2
@@ -790,10 +822,11 @@ try {
         docClass: docCC.json?.status,
       },
     );
-  }
+  });
 
   // === T6: Class negative validations ===
-  {
+  cases.add("T6", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const dig64 = 'b'.repeat(64);
     const archSrc = { id: 'arch', kind: 'archive', version: '1.0', sha256: dig64, root: 'vendor/arch' };
     const negClassCases = [
@@ -865,10 +898,11 @@ try {
       rejected.every(x => x.threw),
       { rejectedCount: rejected.filter(x => x.threw).length, total: rejected.length, failures: rejected.filter(x => !x.threw) },
     );
-  }
+  });
 
   // === T7: render & check same-file/hardlink alias protection, UNVERIFIED JSON errors, spaces-in-path, Windows Junction & archive reportDir depth safety ===
-  {
+  cases.add("T7", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const spaceDir = join(workRoot, 'dir with spaces');
     mkdirSync(spaceDir, { recursive: true });
     const flowSpecSp = join(spaceDir, 'space flow.json');
@@ -885,56 +919,56 @@ try {
     const classSpecHardlink = join(spaceDir, 'class-spec-alias.html');
     linkSync(flowSpecSp, flowSpecHardlink);
     linkSync(classSpecSp, classSpecHardlink);
-    const rCliFlowSame = runNode(cliScript, ['render', 'flow', flowSpecSp, flowSpecSp]);
-    const rCliFlowAlias = runNode(cliScript, ['render', 'flow', flowSpecSp, flowSpecHardlink]);
-    const rCliClassSame = runNode(cliScript, ['render', 'class', classSpecSp, classSpecSp]);
-    const rCliClassAlias = runNode(cliScript, ['render', 'class', classSpecSp, classSpecHardlink]);
-    const rDirectFlowAlias = runNode(renderFlowScript, [flowSpecSp, flowSpecHardlink]);
-    const rDirectClassAlias = runNode(renderClassScript, [classSpecSp, classSpecHardlink]);
+    const rCliFlowSame = await runNodeAsync(cliScript, ['render', 'flow', flowSpecSp, flowSpecSp]);
+    const rCliFlowAlias = await runNodeAsync(cliScript, ['render', 'flow', flowSpecSp, flowSpecHardlink]);
+    const rCliClassSame = await runNodeAsync(cliScript, ['render', 'class', classSpecSp, classSpecSp]);
+    const rCliClassAlias = await runNodeAsync(cliScript, ['render', 'class', classSpecSp, classSpecHardlink]);
+    const rDirectFlowAlias = await runNodeAsync(renderFlowScript, [flowSpecSp, flowSpecHardlink]);
+    const rDirectClassAlias = await runNodeAsync(renderClassScript, [classSpecSp, classSpecHardlink]);
     const renderAliasGuardOk = rCliFlowSame.status === 2 && rCliFlowAlias.status === 2
       && rCliClassSame.status === 2 && rCliClassAlias.status === 2
       && rDirectFlowAlias.status === 2 && rDirectClassAlias.status === 2
       && sha256File(flowSpecSp) === flowSpecShaBefore
       && sha256File(classSpecSp) === classSpecShaBefore;
 
-    const rFlowSp = runNode(cliScript, ['render', 'flow', flowSpecSp, flowHtmlSp]);
-    const rClassSp = runNode(cliScript, ['render', 'class', classSpecSp, classHtmlSp]);
+    const rFlowSp = await runNodeAsync(cliScript, ['render', 'flow', flowSpecSp, flowHtmlSp]);
+    const rClassSp = await runNodeAsync(cliScript, ['render', 'class', classSpecSp, classHtmlSp]);
     const flowShaBefore = sha256File(flowHtmlSp);
     const classShaBefore = sha256File(classHtmlSp);
 
     // Literal same-file --out rejection MUST also emit structured UNVERIFIED JSON (reason: output-aliases-input)
-    const flowSameOut = runNode(cliScript, ['check', 'flow', flowHtmlSp, '--out', flowHtmlSp]);
-    const classSameOut = runNode(cliScript, ['check', 'class', classHtmlSp, '--out', classHtmlSp]);
+    const flowSameOut = await runNodeAsync(cliScript, ['check', 'flow', flowHtmlSp, '--out', flowHtmlSp]);
+    const classSameOut = await runNodeAsync(cliScript, ['check', 'class', classHtmlSp, '--out', classHtmlSp]);
 
     // Hardlink alias --out rejection (must NOT corrupt input bytes)
     const flowAlias = join(spaceDir, 'flow-hardlink.json');
     const classAlias = join(spaceDir, 'class-hardlink.json');
     linkSync(flowHtmlSp, flowAlias);
     linkSync(classHtmlSp, classAlias);
-    const flowAliasRes = runNode(cliScript, ['check', 'flow', flowHtmlSp, '--out', flowAlias]);
-    const classAliasRes = runNode(cliScript, ['check', 'class', classHtmlSp, '--out', classAlias]);
+    const flowAliasRes = await runNodeAsync(cliScript, ['check', 'flow', flowHtmlSp, '--out', flowAlias]);
+    const classAliasRes = await runNodeAsync(cliScript, ['check', 'class', classHtmlSp, '--out', classAlias]);
 
     // Duplicate flags & unwritable --out (existing directory path) -> structured UNVERIFIED JSON + exit 2
-    const dupFlag = runNode(cliScript, ['check', 'flow', flowHtmlSp, '--out', join(spaceDir, 'a.json'), '--out', join(spaceDir, 'b.json')]);
-    const dirOutFail = runNode(cliScript, ['check', 'flow', flowHtmlSp, '--out', spaceDir]);
+    const dupFlag = await runNodeAsync(cliScript, ['check', 'flow', flowHtmlSp, '--out', join(spaceDir, 'a.json'), '--out', join(spaceDir, 'b.json')]);
+    const dirOutFail = await runNodeAsync(cliScript, ['check', 'flow', flowHtmlSp, '--out', spaceDir]);
 
     // Spaces-in-path real check PASS
     const spReceipt = join(spaceDir, 'receipt with space.json');
-    const spFlowCheck = runNode(cliScript, ['check', 'flow', flowHtmlSp, '--out', spReceipt]);
+    const spFlowCheck = await runNodeAsync(cliScript, ['check', 'flow', flowHtmlSp, '--out', spReceipt]);
 
     // Windows NTFS Junction invocation + archive reportDir depth safety via Junction
     const junctionDir = join(workRoot, 'skill junction link');
     let junctionOk = false;
     let junctionArchiveDepthOk = false;
     if (process.platform === 'win32') {
-      const mk = spawnSync('cmd', ['/c', 'mklink', '/J', junctionDir, skillRoot], { encoding: 'utf8' });
+      const mk = await runProcessAsync('cmd', ['/c', 'mklink', '/J', junctionDir, skillRoot], { encoding: 'utf8' });
       if (mk.status === 0) {
         const jCli = join(junctionDir, 'scripts', 'cli.mjs');
         const jOut = join(spaceDir, 'via-junction.html');
-        const jR = runNode(jCli, ['render', 'class', classSpecSp, jOut]);
-        const jC = runNode(jCli, ['check', 'class', jOut]);
+        const jR = await runNodeAsync(jCli, ['render', 'class', classSpecSp, jOut]);
+        const jC = await runNodeAsync(jCli, ['check', 'class', jOut]);
         junctionOk = jR.status === 0 && jC.status === 0 && jC.json?.status === 'PASS';
-        spawnSync('cmd', ['/c', 'rmdir', junctionDir], { encoding: 'utf8' });
+        await runProcessAsync('cmd', ['/c', 'rmdir', junctionDir], { encoding: 'utf8' });
       }
       // Different-depth Junction for archive reportDir: junc-diag (depth 1) -> deep/nested/diagrams (depth 3)
       const depthCase = join(workRoot, 'junction-depth-case');
@@ -944,7 +978,7 @@ try {
       mkdirSync(archSrcDir, { recursive: true });
       writeFileSync(join(archSrcDir, 'mod.js'), 'export const x = 1;\nexport const y = 2;\n', 'utf8');
       const shallowJunc = join(depthCase, 'junc-diag');
-      const mkD = spawnSync('cmd', ['/c', 'mklink', '/J', shallowJunc, realDiagDir], { encoding: 'utf8' });
+      const mkD = await runProcessAsync('cmd', ['/c', 'mklink', '/J', shallowJunc, realDiagDir], { encoding: 'utf8' });
       if (mkD.status === 0) {
         const archSpec = makeCleanClassSpec({ diagramId: 'junc-arch', citationMode: 'v3-strict' });
         const archObj = { id: 'arch', kind: 'archive', version: '1.0', sha256: 'c'.repeat(64), root: 'archive-root' };
@@ -953,10 +987,10 @@ try {
         const jSpecPath = join(depthCase, 'junc-arch.json');
         const jHtmlPath = join(realDiagDir, 'junc-arch.html');
         writeFileSync(jSpecPath, JSON.stringify(archSpec), 'utf8');
-        const rJArch = runNode(cliScript, ['render', 'class', jSpecPath, jHtmlPath], { cwd: depthCase });
+        const rJArch = await runNodeAsync(cliScript, ['render', 'class', jSpecPath, jHtmlPath], { cwd: depthCase });
         const renderedHtml = rJArch.status === 0 ? readFileSync(jHtmlPath, 'utf8') : '';
         junctionArchiveDepthOk = rJArch.status === 0 && renderedHtml.includes('href="../../../archive-root/pkg/mod.js#L1-L2"');
-        spawnSync('cmd', ['/c', 'rmdir', shallowJunc], { encoding: 'utf8' });
+        await runProcessAsync('cmd', ['/c', 'rmdir', shallowJunc], { encoding: 'utf8' });
       }
     } else {
       junctionOk = true;
@@ -989,10 +1023,11 @@ try {
         junctionArchiveDepthOk,
       },
     );
-  }
+  }, { serial: true });
 
   // === T8: Consumer-side strict contract regression against repo-product-research (read-only) + dual-iframe headless test ===
-  {
+  cases.add("T8", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const rprRoot = findRprSkillRoot();
     if (!rprRoot) {
       record('T8: consumer-side repo-product-research strict contract (skipped: rpr not found)', false, { reason: 'rpr-skill-root-not-found' });
@@ -1018,12 +1053,12 @@ try {
       writeFileSync(join(archDir, 'pkg', 'worker.js'), srcLines, 'utf8');
 
       // Initialize real local git repo at a real commit SHA so check-report verifies git revision cleanly
-      const gitInit = spawnSync('git', ['init'], { cwd: gitMirrorDir, encoding: 'utf8' });
-      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitMirrorDir, encoding: 'utf8' });
-      spawnSync('git', ['config', 'user.name', 'Test'], { cwd: gitMirrorDir, encoding: 'utf8' });
-      spawnSync('git', ['add', '.'], { cwd: gitMirrorDir, encoding: 'utf8' });
-      spawnSync('git', ['commit', '-m', 'init'], { cwd: gitMirrorDir, encoding: 'utf8' });
-      const realGitRev = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: gitMirrorDir, encoding: 'utf8' }).stdout.trim();
+      const gitInit = await runProcessAsync('git', ['init'], { cwd: gitMirrorDir, encoding: 'utf8' });
+      await runProcessAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitMirrorDir, encoding: 'utf8' });
+      await runProcessAsync('git', ['config', 'user.name', 'Test'], { cwd: gitMirrorDir, encoding: 'utf8' });
+      await runProcessAsync('git', ['add', '.'], { cwd: gitMirrorDir, encoding: 'utf8' });
+      await runProcessAsync('git', ['commit', '-m', 'init'], { cwd: gitMirrorDir, encoding: 'utf8' });
+      const realGitRev = (await runProcessAsync('git', ['rev-parse', 'HEAD'], { cwd: gitMirrorDir, encoding: 'utf8' })).stdout.trim();
       const realGitSource = {
         id: 'demo',
         kind: 'git',
@@ -1032,7 +1067,7 @@ try {
         localPath: gitMirrorDir,
       };
       const archBundlePath = join(caseDir, 'arch-1.0.0.zip');
-      const mkZip = spawnSync('python', [
+      const mkZip = await runProcessAsync('python', [
         '-c',
         'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1],"w"); z.write(sys.argv[2],"pkg/worker.js"); z.close()',
         archBundlePath,
@@ -1067,7 +1102,7 @@ try {
       const strictFlowSpecPath = join(caseDir, 'strict-flow.json');
       const strictFlowHtmlPath = join(diagDir, 'core-flow.html');
       writeFileSync(strictFlowSpecPath, JSON.stringify(strictFlowSpec, null, 2), 'utf8');
-      const rSF = runNode(cliScript, ['render', 'flow', strictFlowSpecPath, strictFlowHtmlPath], { cwd: caseDir });
+      const rSF = await runNodeAsync(cliScript, ['render', 'flow', strictFlowSpecPath, strictFlowHtmlPath], { cwd: caseDir });
 
       // Generate strict class HTML via candidate cli.mjs:
       // - policy uses legacy 4-field Git structured citation (omits reportDir/base!)
@@ -1091,7 +1126,7 @@ try {
       const strictClassSpecPath = join(caseDir, 'strict-class.json');
       const strictClassHtmlPath = join(diagDir, 'ch3-entities.html');
       writeFileSync(strictClassSpecPath, JSON.stringify(strictClassSpec, null, 2), 'utf8');
-      const rSC = runNode(cliScript, ['render', 'class', strictClassSpecPath, strictClassHtmlPath], { cwd: caseDir });
+      const rSC = await runNodeAsync(cliScript, ['render', 'class', strictClassSpecPath, strictClassHtmlPath], { cwd: caseDir });
 
       // Generate strict responsive flow HTML (v3-strict, 2 breakpoints, 0 tabs) to verify RPR check-report --check-active-ids & check-package compatibility
       const strictRespSpec = {
@@ -1126,8 +1161,8 @@ try {
       const strictRespSpecPath = join(caseDir, 'strict-responsive.json');
       const strictRespHtmlPath = join(diagDir, 'core-responsive.html');
       writeFileSync(strictRespSpecPath, JSON.stringify(strictRespSpec, null, 2), 'utf8');
-      const rSR = runNode(cliScript, ['render', 'flow', strictRespSpecPath, strictRespHtmlPath], { cwd: caseDir });
-      const cSR = rSR.status === 0 ? runNode(cliScript, ['check', 'flow', strictRespHtmlPath], { cwd: caseDir }) : { status: 9, json: null };
+      const rSR = await runNodeAsync(cliScript, ['render', 'flow', strictRespSpecPath, strictRespHtmlPath], { cwd: caseDir });
+      const cSR = rSR.status === 0 ? (await runNodeAsync(cliScript, ['check', 'flow', strictRespHtmlPath], { cwd: caseDir })) : { status: 9, json: null };
 
       // Inject real citations & ALL 3 iframes into report-shell.html while preserving its toolbar & section anchors intact
       const reportCiteGit = buildV3Citation(realGitSource, 'src/app.ts', 1, 5, reportDir, caseDir).html;
@@ -1187,11 +1222,11 @@ try {
         workspaceMaterials: [],
       };
       writeFileSync(manifestInputPath, JSON.stringify(manifestInput, null, 2), 'utf8');
-      const bCfg = runNode(buildCheckConfigScript, [manifestInputPath, cfgPath], { cwd: caseDir });
+      const bCfg = await runNodeAsync(buildCheckConfigScript, [manifestInputPath, cfgPath], { cwd: caseDir });
 
       // Positive: run repo-product-research check-report (--check-active-ids) & check-package
-      const crPos = runNode(checkReportScript, [cfgPath, '--check-active-ids'], { cwd: caseDir });
-      const cpPos = runNode(checkPackageScript, [cfgPath], { cwd: caseDir });
+      const crPos = await runNodeAsync(checkReportScript, [cfgPath, '--check-active-ids'], { cwd: caseDir });
+      const cpPos = await runNodeAsync(checkPackageScript, [cfgPath], { cwd: caseDir });
 
       // Negative (source-binding mismatch): clone passing case, replace flow citation with syntactically valid
       // citation pointing to wrong revision, refresh declared sha256 via build-check-config, assert citation-binding!
@@ -1207,10 +1242,10 @@ try {
       const negFlowSpecPath = join(negCaseDir, 'strict-flow.json');
       const negFlowHtmlPath = join(negCaseDir, 'report', 'diagrams', 'core-flow.html');
       writeFileSync(negFlowSpecPath, JSON.stringify(negFlowSpec, null, 2), 'utf8');
-      const rNegSF = runNode(cliScript, ['render', 'flow', negFlowSpecPath, negFlowHtmlPath], { cwd: negCaseDir });
+      const rNegSF = await runNodeAsync(cliScript, ['render', 'flow', negFlowSpecPath, negFlowHtmlPath], { cwd: negCaseDir });
       const negCfgPath = join(negCaseDir, 'check.json');
-      const bNegCfg = runNode(buildCheckConfigScript, [join(negCaseDir, 'manifest-input.json'), negCfgPath], { cwd: negCaseDir });
-      const crNeg = runNode(checkReportScript, [negCfgPath, '--check-active-ids'], { cwd: negCaseDir });
+      const bNegCfg = await runNodeAsync(buildCheckConfigScript, [join(negCaseDir, 'manifest-input.json'), negCfgPath], { cwd: negCaseDir });
+      const crNeg = await runNodeAsync(checkReportScript, [negCfgPath, '--check-active-ids'], { cwd: negCaseDir });
       const hitCitationBinding = crNeg.status !== 0
         && Array.isArray(crNeg.json?.failures)
         && crNeg.json.failures.some(f => f.category === 'citation-binding')
@@ -1385,11 +1420,14 @@ try {
         },
       );
     }
-  }
+  }, { serial: true });
 
   // === T9: Deep geometry, CDP transport, panel contract, hash deep-link, class DOM & Junction CLI regression suite ===
-  {
-    const regSummary = await runGeometryRegressions();
+  cases.add("T9", async (results, _workRoot, execution) => {
+    const record = resultRecorder(results);
+    const regSummary = await runGeometryRegressions({ host: suiteHost, concurrency: options.concurrency, shuffle: options.shuffle }, execution);
+    geometryResults = regSummary.results;
+    geometrySchedule = regSummary.schedule;
     record(
       `T9: Deep geometry/CDP/DOM/Junction regression suite (${regSummary.passed}/${regSummary.total})`,
       regSummary.status === 'PASS' && regSummary.passed === regSummary.total && regSummary.total > 0,
@@ -1400,10 +1438,16 @@ try {
         failed: regSummary.results.filter(r => !r.passed),
       },
     );
-  }
+    if (regSummary.status === 'CANCELLED') {
+      const entry = results.at(-1);
+      entry.status = 'CANCELLED';
+      entry.passed = null;
+    }
+  }, { nested: true, cost: 200 });
 
   // === T10: Embedded iframe 15px residual scrollbar baseline vs fix, high->low->high & index shrink, near-2400px & over-2400px cap dual control ===
-  {
+  cases.add("T10", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const sbSpec = {
       diagramId: 'sb-regression',
       title: 'Iframe Scrollbar & Shrink Control',
@@ -1620,10 +1664,11 @@ try {
         disabledSwitch: { status: rDisabledSwitch.status, violations: rDisabledSwitch.violations },
       },
     );
-  }
+  });
 
   // === T11: Same-content responsive flow (6-node/5-edge 1440/768/390px, #view-* hash priority, no-JS cold nav, adjacent [0,320,321], flow.md §3.3 & negative rejections) ===
-  {
+  cases.add("T11", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const make6NodeResponsiveSpec = (bp0 = 0, bp1 = 680, bp2 = 1040) => {
       const commonNodes = {
         n1: { id: 'n1', title: '请求受理', code: 'ingress()', summary: '校验签名', tone: 'blue', shape: 'double' },
@@ -1700,8 +1745,8 @@ try {
     const respSpecPath = join(workRoot, 't11-resp-6n.json');
     const respHtmlPath = join(workRoot, 't11-resp-6n.html');
     writeFileSync(respSpecPath, JSON.stringify(make6NodeResponsiveSpec(0, 680, 1040), null, 2), 'utf8');
-    const rRespRender = runNode(cliScript, ['render', 'flow', respSpecPath, respHtmlPath]);
-    const rRespCheck = rRespRender.status === 0 ? runNode(cliScript, ['check', 'flow', respHtmlPath]) : { status: 9, json: null };
+    const rRespRender = await runNodeAsync(cliScript, ['render', 'flow', respSpecPath, respHtmlPath]);
+    const rRespCheck = rRespRender.status === 0 ? (await runNodeAsync(cliScript, ['check', 'flow', respHtmlPath])) : { status: 9, json: null };
 
     // Cold-open with #view-narrow hash at 1440px -> width MUST win (wide active), 0 tabs, #diagram-source-index still opens
     const hashProbe = await evalInBrowser(respHtmlPath, null, {
@@ -1820,10 +1865,11 @@ try {
         gapCaught,
       },
     );
-  }
+  });
 
   // === T12: 390px narrow-viewport readability, local scroll, 3-state popover sync, minor-overflow PASS, 2400px threshold & No-JS @container boundaries ===
-  {
+  cases.add("T12", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const wide1320Spec = {
       diagramId: 't12-wide-1320',
       title: '宽幅流程图 390px 可读与局部横滚验证',
@@ -1937,7 +1983,7 @@ try {
       const hostPath = join(workRoot, `t12-cold390-${tag}.html`);
       writeFileSync(
         hostPath,
-        `<!doctype html><html><body style="margin:0;padding:8px;"><iframe id="f-cold" src="${pathToFileURL(diagramPath).href}" style="width:390px;height:420px;border:0;display:block"></iframe><script>window.__lastH=0;window.addEventListener('message',function(e){if(e.data&&e.data.type==='rpr-diagram-resize'){window.__lastH=Math.ceil(e.data.height);document.getElementById('f-cold').style.height=Math.max(260,Math.min(2400,window.__lastH))+'px';}});</script></body></html>`,
+        `<!doctype html><html><body style="margin:0;padding:8px;"><script>window.__lastH=0;window.addEventListener('message',function(e){if(e.data&&e.data.type==='rpr-diagram-resize'){window.__lastH=Math.ceil(e.data.height);document.getElementById('f-cold').style.height=Math.max(260,Math.min(2400,window.__lastH))+'px';}});</script><iframe id="f-cold" src="${pathToFileURL(diagramPath).href}" style="width:390px;height:420px;border:0;display:block"></iframe></body></html>`,
         'utf8',
       );
       return await evalInBrowser(hostPath, null, {
@@ -2296,10 +2342,255 @@ try {
         },
       },
     );
-  }
+  }, { cost: 175 });
 
   // === T13: Lifecycle State-Guard & Orthogonal-Axis Positive/Negative Verification Matrix ===
-  {
+  let lcHtmlText;
+  let t13Positive;
+  const t13Negatives = new Map();
+  // Verified-mutation browser negative suite (every mutation MUST explicitly verify surgical match!)
+  const runLifecycleNeg = async (workRoot, label, mutateFn, expectedCheck, expectedExit = 1) => {
+    const resMut = mutateFn(lcHtmlText);
+    const htmlMut = typeof resMut === 'string' ? resMut : resMut.html;
+    const explicitMatched = typeof resMut === 'string' ? true : Boolean(resMut.matched);
+    const mutated = explicitMatched && htmlMut !== lcHtmlText;
+    const negPath = join(workRoot, `lc-neg-${label}.html`);
+    writeFileSync(negPath, htmlMut, 'utf8');
+    const cliSample = label === 'obs-double-ring' || label === 'missing-meta-unverified';
+    const r = cliSample
+      ? await runNodeAsync(cliScript, ['check', 'lifecycle', negPath])
+      : checkReceipt(await verifyLifecycleDiagram(negPath));
+    const hitExpected = expectedCheck
+      ? (r.json?.violations ?? []).some(v => v.check === expectedCheck)
+      : (r.json?.status === 'UNVERIFIED');
+    return { label, mutated, status: r.status, reason: r.json?.reason,
+      checks: (r.json?.violations ?? []).map(v => v.check), violations: r.json?.violations,
+      ok: mutated && r.status === expectedExit && hitExpected };
+  };
+
+  const lcNegSpecs = [
+    // (f1) observation gets double ring -> terminal-role-mismatch
+    ['obs-double-ring', h => h.replace(
+      /(data-node-id="degraded" data-state-role="observation"[^>]*>\s*<defs><clipPath[^>]*><rect[^>]*\/><\/clipPath><\/defs>)/,
+      '$1\n  <rect class="node-double-ring" x="86" y="426" width="218" height="100" rx="15" ry="15"/>',
+    ), 'terminal-role-mismatch', 1],
+
+    // (f2) terminal loses double ring -> terminal-role-mismatch
+    ['term-no-ring', h => h.replace(
+      /<rect class="node-double-ring"[^>]*\/>\r?\n?/,
+      '',
+    ), 'terminal-role-mismatch', 1],
+
+    // (f3) state card title collides with role-badge-bg -> title-badge-overlap
+    ['title-badge-overlap', h => {
+      const target = '<text class="card-title" x="104" y="456">降级观测 Degraded</text>';
+      return {
+        html: h.replace(target, '<text class="card-title" x="104" y="456">降级观测状态标题碰撞徽标演示</text>'),
+        matched: h.includes(target),
+      };
+    }, 'title-badge-overlap', 1],
+
+    // (g1) self-loop pill pushed exact 29.0u away (d_edge=29u > 28u) -> self-loop-label-occlusion
+    ['pill-29u-far', h => {
+      const pillRegex = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_top"[\s\S]*?<rect class="edge-pill" x="[^"]+" y=")([0-9.]+)(")/;
+      const m = h.match(pillRegex);
+      return {
+        html: h.replace(pillRegex, (_, pre, yVal, post) => `${pre}${(parseFloat(yVal) - 19).toFixed(1)}${post}`),
+        matched: Boolean(m),
+      };
+    }, 'self-loop-label-occlusion', 1],
+
+    // (g1b) self-loop pill moved to tight 16u offset (d_edge=5u, net=3.325u < 6u) -> self-loop-label-occlusion
+    ['pill-16u-tight', h => {
+      const pillRegex = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_top"[\s\S]*?<rect class="edge-pill" x="[^"]+" y=")([0-9.]+)(")/;
+      const m = h.match(pillRegex);
+      return {
+        html: h.replace(pillRegex, (_, pre, yVal, post) => `${pre}${(parseFloat(yVal) + 5).toFixed(1)}${post}`),
+        matched: Boolean(m),
+      };
+    }, 'self-loop-label-occlusion', 1],
+
+    // (g2) self-loop pill obscures another unrelated edge -> pill-obscures-unrelated-edge
+    ['self-loop-pill-obscures-unrelated', h => {
+      const pillGroupRe = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_bottom_unv"[^>]*>[\s\S]*?<rect class="edge-pill" x=")([0-9.]+)(" y=")([0-9.]+)(" width=")([0-9.]+)("[\s\S]*?<text class="edge-pill-text" x=")([0-9.]+)(" y=")([0-9.]+)(")/;
+      const m = h.match(pillGroupRe);
+      if (!m) return { html: h, matched: false };
+      const w = parseFloat(m[6]);
+      return {
+        html: h.replace(pillGroupRe, (_, a, _x, c, _y, e, _w, g, _tx, i, _ty, k) => `${a}360.0${c}280.0${e}${m[6]}${g}${(360 + w / 2).toFixed(1)}${i}295.0${k}`),
+        matched: true,
+      };
+    }, 'pill-obscures-unrelated-edge', 1],
+
+    // (h1) self-loop ports collapsed onto single point -> endpoint-attachment
+    ['loop-single-port', h => h.replace(
+      /(<path id="ep-v0-t1" class="edge-track edge-flow" data-path-id="ep-v0-t1" d=")[^"]+(")/,
+      '$1M 590 140 L 590 96 L 600 96 L 590 96 L 590 140$2',
+    ), 'endpoint-attachment', 1],
+
+    // (h2) verified marker refX shifted -> detached arrowTip
+    ['loop-marker-refx-shift', h => h.replace(
+      'marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="8.8"',
+      'marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="2.0"',
+    ), 'endpoint-attachment', 1],
+
+    // (h3) verified marker refY shifted laterally (refY 5 -> 9) -> endpoint-attachment
+    ['loop-marker-refy-shift', h => {
+      const re = /(<marker id="arrow-v0-amber"[^>]*refY=")5(")/;
+      return { html: h.replace(re, '$19$2'), matched: re.test(h) };
+    }, 'endpoint-attachment', 1],
+
+    // (h4) verified marker missing internal <path> shape -> endpoint-attachment
+    ['loop-marker-missing-shape', h => {
+      const re = /(<marker id="arrow-v0-amber"[^>]*>)<path [^>]*\/>(<\/marker>)/;
+      return { html: h.replace(re, '$1$2'), matched: re.test(h) };
+    }, 'endpoint-attachment', 1],
+
+    // (h5) verified marker replaced with degenerate zero-area unstroked path "M 0 0 L 10 5 Z" -> endpoint-attachment
+    ['loop-marker-zero-area', h => {
+      const re = /(<marker id="arrow-v0-amber"[^>]*><path d=")[^"]+(" class="marker-amber"\/>)/;
+      return { html: h.replace(re, '$1M 0 0 L 10 5 Z$2'), matched: re.test(h) };
+    }, 'endpoint-attachment', 1],
+
+    // (h6) verified marker set to opacity="0" -> endpoint-attachment
+    ['loop-marker-opacity-zero', h => {
+      const re = /(<marker id="arrow-v0-amber")/;
+      return { html: h.replace(re, '$1 opacity="0"'), matched: re.test(h) };
+    }, 'endpoint-attachment', 1],
+
+    // (h7) verified marker stroke-only with stroke-opacity="0" -> endpoint-attachment
+    ['loop-marker-stroke-opacity-zero', h => {
+      const re = /(<marker id="arrow-v0-amber"[^>]*>)<path [^>]*class="marker-amber"\/>/;
+      return { html: h.replace(re, '$1<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" style="fill:none;stroke:red;stroke-width:2;stroke-opacity:0"/>'), matched: re.test(h) };
+    }, 'endpoint-attachment', 1],
+
+    // (i1) global #diagram-source-index duplicate article with identical ID -> completeness
+    ['dup-index-article', h => {
+      const m = h.match(/<article class="idx-item" data-item-id="tr:t_start"[\s\S]*?<\/article>/);
+      return { html: m ? h.replace(m[0], `${m[0]}\n${m[0]}`) : h, matched: Boolean(m) };
+    }, 'completeness', 1],
+
+    // (i2) simultaneously delete BOTH trigger pill and matching <article> -> completeness via #lifecycle-meta
+    ['remove-trigger-and-article', h => {
+      const pillRe = /<g class="edge-label-group[^"]*"[^>]*data-item-id="tr:t_start"[\s\S]*?<\/g>/;
+      const artRe = /<article class="idx-item" data-item-id="tr:t_start"[\s\S]*?<\/article>/;
+      const m1 = pillRe.test(h);
+      const m2 = artRe.test(h);
+      return { html: h.replace(pillRe, '').replace(artRe, ''), matched: m1 && m2 };
+    }, 'completeness', 1],
+
+    // (i3) inject orphan extra <article> into #diagram-source-index -> completeness
+    ['orphan-index-article', h => {
+      const marker = '<div class="idx-grid">';
+      return {
+        html: h.replace(marker, `${marker}\n<article class="idx-item" data-item-id="tr:orphan_ghost"><h3 class="idx-title">Orphan</h3><p class="idx-desc">Ghost</p></article>`),
+        matched: h.includes(marker),
+      };
+    }, 'completeness', 1],
+
+    // (j) link parity tampered inside populateAndShow -> citation-parity
+    ['link-parity-mismatch', h => h.replace(
+      "a.textContent = labelText;",
+      "a.textContent = labelText + ' (tampered)';",
+    ), 'citation-parity', 1],
+
+    // (k1) strip BOTH hover-steal-focus guards -> verify BOTH matched!
+    ['hover-steal-focus', h => {
+      let count = 0;
+      const out = h.replaceAll("if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;", () => {
+        count += 1;
+        return "if (sm.mode === 'pinned') return;";
+      });
+      return { html: out, matched: count === 2 };
+    }, 'popover-usability', 1],
+
+    // (k2) restore fast sweep cancelling active closeTimer bug -> popover-usability
+    ['sweep-strands-old-preview', h => {
+      const target = "clearTimeout(sm.hoverTimer);\n          sm.hoverTimer = 0;";
+      return { html: h.replace(target, "clearAllTimers();"), matched: h.includes(target) };
+    }, 'popover-usability', 1],
+
+    // (k2b) remove 90ms hoverTimer debounce delay so fast sweep flashes open -> popover-usability
+    ['sweep-no-hover-timer', h => {
+      const target = "}, 90);";
+      return { html: h.replace(target, "}, 0);"), matched: h.includes(target) };
+    }, 'popover-usability', 1],
+
+    // (k3) strip !trigFocus (+ !liveFocused) from BOTH scheduleClose & closeTimer callback -> popover-usability
+    ['close-timer-no-focus-recheck', h => {
+      let count = 0;
+      const out = h
+        .replace("if (sm.mode !== 'preview' || trigHover || trigFocus || popHover || popFocusWithin) return;", () => { count += 1; return "if (sm.mode !== 'preview' || trigHover || popHover || popFocusWithin) return;"; })
+        .replace("if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered)", () => { count += 1; return "if (sm.mode === 'preview' && !trigHover && !popHover && !popFocusWithin && !liveHovered)"; });
+      return { html: out, matched: count === 2 };
+    }, 'popover-usability', 1],
+
+    // (k4) strip pinned refocus retention in focusin -> popover-usability
+    ['pinned-refocus-downgrade', h => {
+      const re = /if \(sm\.mode === 'pinned' && sm\.activeEl === el\) \{[\s\S]*?return;\s*\}/;
+      return { html: h.replace(re, '/* pinned retention removed */'), matched: re.test(h) };
+    }, 'popover-usability', 1],
+
+    // (k5) strip ALL suppressedEl guards (pointerenter + focusin, verify BOTH matched!) -> popover-usability
+    ['escape-reopen', h => {
+      let count = 0;
+      const out = h.replaceAll("if (sm.suppressedEl === el) return;", () => {
+        count += 1;
+        return "/* suppressedEl removed */";
+      });
+      return { html: out, matched: count === 2 };
+    }, 'popover-usability', 1],
+
+    // (k6) strip popover links ONLY under <=420px narrow viewport so desktop passes while 390px catches -> popover-usability
+    ['narrow-no-pop-links-390', h => {
+      const target = "popSources.replaceChildren(...linkRows);";
+      return {
+        html: h.replace(target, "popSources.replaceChildren(...(window.innerWidth <= 420 ? [] : linkRows));"),
+        matched: h.includes(target),
+      };
+    }, 'popover-usability', 1],
+
+    // (k7) remove href (leaving tabIndex=0) ONLY under <=420px narrow viewport -> popover-usability
+    ['narrow-no-pop-link-href-390', h => {
+      const target = "row.append(a, loc);";
+      return {
+        html: h.replace(target, "if (window.innerWidth <= 420) { a.removeAttribute('href'); a.tabIndex = 0; } row.append(a, loc);")
+          .replace("row.append(a);", "if (window.innerWidth <= 420) { a.removeAttribute('href'); a.tabIndex = 0; } row.append(a);"),
+        matched: h.includes(target) && h.includes("row.append(a);"),
+      };
+    }, 'popover-usability', 1],
+
+    // (l1) missing rpr-diagram-ready emission -> embedded-height-sync FAIL
+    ['missing-rpr-ready', h => {
+      const readyStmt = "window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');";
+      return { html: h.replace(readyStmt, '/* ready removed */'), matched: h.includes(readyStmt) };
+    }, 'embedded-height-sync', 1],
+
+    // (l1b) monotonic non-shrinking height reporter (960 -> 390 -> 960 stays inflated) -> embedded-height-sync FAIL
+    ['embedded-no-shrink-960', h => {
+      const target = "if (h > 0 && Math.abs(h - lastReportedHeight) >= 1) {";
+      return { html: h.replace(target, "if (h > lastReportedHeight) {"), matched: h.includes(target) };
+    }, 'embedded-height-sync', 1],
+
+    // (l1c) short diagram falsely reports height: 3000 -> embedded-height-sync FAIL
+    ['embedded-fake-tall-height', h => {
+      const target = "const h = measureNaturalHeight();";
+      return { html: h.replace(target, "const h = 3000;"), matched: h.includes(target) };
+    }, 'embedded-height-sync', 1],
+
+    // (l2) missing #lifecycle-meta -> UNVERIFIED exit 2
+    ['missing-meta-unverified', h => h.replace(
+      /<script id="lifecycle-meta"[^>]*>[\s\S]*?<\/script>/,
+      '',
+    ), null, 2],
+  ];
+
+  // Popover mutations retain the quiet window so an unrelated fast sweep
+  // cannot accidentally satisfy their expected popover-usability receipt.
+  const t13PopoverNegative = entry => entry[2] === 'popover-usability';
+
+  cases.add("T13/fast-sweep", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const makeLifecycleSpec = ({
       diagramId = 'lc-positive',
       citationMode = 'optional',
@@ -2425,11 +2716,11 @@ try {
     const lcHtmlPath = join(workRoot, 'lc-pos.html');
     const lcPosSpec = makeLifecycleSpec({ diagramId: 'lc-pos-optional', citationMode: 'optional' });
     writeFileSync(lcSpecPath, JSON.stringify(lcPosSpec, null, 2), 'utf8');
-    const rRenderPos = runNode(cliScript, ['render', 'lifecycle', lcSpecPath, lcHtmlPath]);
-    await recordReducedMotion('lifecycle', lcHtmlPath);
-    await recordEmbeddedDrawers('lifecycle', lcHtmlPath);
+    const rRenderPos = await runNodeAsync(cliScript, ['render', 'lifecycle', lcSpecPath, lcHtmlPath]);
+    await recordReducedMotion('lifecycle', lcHtmlPath, record);
+    await recordEmbeddedDrawers('lifecycle', lcHtmlPath, workRoot, record);
     const rCheckPos = await verifyLifecycleDiagram(lcHtmlPath);
-    const lcHtmlText = existsSync(lcHtmlPath) ? readFileSync(lcHtmlPath, 'utf8') : '';
+    lcHtmlText = existsSync(lcHtmlPath) ? readFileSync(lcHtmlPath, 'utf8') : '';
 
     // Strict Git + archive check
     const strictArchiveRoot = join(workRoot, 'lc-strict-report');
@@ -2441,7 +2732,7 @@ try {
     const strictSpecPath = join(workRoot, 'lc-strict-spec.json');
     const strictHtmlPath = join(strictArchiveRoot, 'lc-strict.html');
     writeFileSync(strictSpecPath, JSON.stringify(strictSpec, null, 2), 'utf8');
-    const rRenderStrict = runNode(cliScript, ['render', 'lifecycle', strictSpecPath, strictHtmlPath], { cwd: strictArchiveRoot });
+    const rRenderStrict = await runNodeAsync(cliScript, ['render', 'lifecycle', strictSpecPath, strictHtmlPath], { cwd: strictArchiveRoot });
     const rCheckStrict = rRenderStrict.status === 0 ? await verifyLifecycleDiagram(strictHtmlPath) : { status: 'FAIL' };
 
     // Wide 1360px + tall (>2400px) embedded cap & 390px mandatory offscreen Escape checks
@@ -2484,7 +2775,7 @@ try {
     const lcRespSpecPath = join(workRoot, 'lc-resp-spec.json');
     const lcRespHtmlPath = join(workRoot, 'lc-resp.html');
     writeFileSync(lcRespSpecPath, JSON.stringify(makeResponsiveLifecycleSpec(), null, 2), 'utf8');
-    const rRenderResp = runNode(cliScript, ['render', 'lifecycle', lcRespSpecPath, lcRespHtmlPath]);
+    const rRenderResp = await runNodeAsync(cliScript, ['render', 'lifecycle', lcRespSpecPath, lcRespHtmlPath]);
     const rCheckResp = rRenderResp.status === 0 ? await verifyLifecycleDiagram(lcRespHtmlPath) : { status: 'FAIL' };
 
     // Check embedded host wrong diagramId & wrong event.source rejection in real browser
@@ -2606,252 +2897,33 @@ try {
         return s;
       }],
     ];
-    const renderRejectResults = renderRejectSpecs.map(([label, expErrRe, buildFn]) => {
+    const renderRejectResults = await mapSeries(renderRejectSpecs, async ([label, expErrRe, buildFn]) => {
       const spPath = join(workRoot, `lc-rrej-${label}.json`);
       const outPath = join(workRoot, `lc-rrej-${label}.html`);
       writeFileSync(spPath, JSON.stringify(buildFn()), 'utf8');
-      const res = runNode(cliScript, ['render', 'lifecycle', spPath, outPath]);
+      const res = await runNodeAsync(cliScript, ['render', 'lifecycle', spPath, outPath]);
       const errMatch = new RegExp(expErrRe).test(res.stderr);
       return { label, status: res.status, errMatch, stderr: res.stderr.trim(), ok: res.status === 1 && errMatch };
     });
     const renderRejectedOk = renderRejectResults.every(r => r.ok);
-
-    // Verified-mutation browser negative suite (every mutation MUST explicitly verify surgical match!)
-    const runLifecycleNeg = async (label, mutateFn, expectedCheck, expectedExit = 1) => {
-      const resMut = mutateFn(lcHtmlText);
-      const htmlMut = typeof resMut === 'string' ? resMut : resMut.html;
-      const explicitMatched = typeof resMut === 'string' ? true : Boolean(resMut.matched);
-      const mutated = explicitMatched && htmlMut !== lcHtmlText;
-      const negPath = join(workRoot, `lc-neg-${label}.html`);
-      writeFileSync(negPath, htmlMut, 'utf8');
-      const rCli = runNode(cliScript, ['check', 'lifecycle', negPath]);
-      const hitExpected = expectedCheck
-        ? (rCli.json?.violations ?? []).some(v => v.check === expectedCheck)
-        : (rCli.json?.status === 'UNVERIFIED');
-      return { label, mutated, status: rCli.status, reason: rCli.json?.reason, checks: (rCli.json?.violations ?? []).map(v => v.check), ok: mutated && rCli.status === expectedExit && hitExpected };
-    };
-
-    const lcNegSpecs = [
-      // (f1) observation gets double ring -> terminal-role-mismatch
-      ['obs-double-ring', h => h.replace(
-        /(data-node-id="degraded" data-state-role="observation"[^>]*>\s*<defs><clipPath[^>]*><rect[^>]*\/><\/clipPath><\/defs>)/,
-        '$1\n  <rect class="node-double-ring" x="86" y="426" width="218" height="100" rx="15" ry="15"/>',
-      ), 'terminal-role-mismatch', 1],
-
-      // (f2) terminal loses double ring -> terminal-role-mismatch
-      ['term-no-ring', h => h.replace(
-        /<rect class="node-double-ring"[^>]*\/>\r?\n?/,
-        '',
-      ), 'terminal-role-mismatch', 1],
-
-      // (f3) state card title collides with role-badge-bg -> title-badge-overlap
-      ['title-badge-overlap', h => {
-        const target = '<text class="card-title" x="104" y="456">降级观测 Degraded</text>';
-        return {
-          html: h.replace(target, '<text class="card-title" x="104" y="456">降级观测状态标题碰撞徽标演示</text>'),
-          matched: h.includes(target),
-        };
-      }, 'title-badge-overlap', 1],
-
-      // (g1) self-loop pill pushed exact 29.0u away (d_edge=29u > 28u) -> self-loop-label-occlusion
-      ['pill-29u-far', h => {
-        const pillRegex = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_top"[\s\S]*?<rect class="edge-pill" x="[^"]+" y=")([0-9.]+)(")/;
-        const m = h.match(pillRegex);
-        return {
-          html: h.replace(pillRegex, (_, pre, yVal, post) => `${pre}${(parseFloat(yVal) - 19).toFixed(1)}${post}`),
-          matched: Boolean(m),
-        };
-      }, 'self-loop-label-occlusion', 1],
-
-      // (g1b) self-loop pill moved to tight 16u offset (d_edge=5u, net=3.325u < 6u) -> self-loop-label-occlusion
-      ['pill-16u-tight', h => {
-        const pillRegex = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_top"[\s\S]*?<rect class="edge-pill" x="[^"]+" y=")([0-9.]+)(")/;
-        const m = h.match(pillRegex);
-        return {
-          html: h.replace(pillRegex, (_, pre, yVal, post) => `${pre}${(parseFloat(yVal) + 5).toFixed(1)}${post}`),
-          matched: Boolean(m),
-        };
-      }, 'self-loop-label-occlusion', 1],
-
-      // (g2) self-loop pill obscures another unrelated edge -> pill-obscures-unrelated-edge
-      ['self-loop-pill-obscures-unrelated', h => {
-        const pillGroupRe = /(<g class="edge-label-group[^"]*"[^>]*data-edge-id="loop_bottom_unv"[^>]*>[\s\S]*?<rect class="edge-pill" x=")([0-9.]+)(" y=")([0-9.]+)(" width=")([0-9.]+)("[\s\S]*?<text class="edge-pill-text" x=")([0-9.]+)(" y=")([0-9.]+)(")/;
-        const m = h.match(pillGroupRe);
-        if (!m) return { html: h, matched: false };
-        const w = parseFloat(m[6]);
-        return {
-          html: h.replace(pillGroupRe, (_, a, _x, c, _y, e, _w, g, _tx, i, _ty, k) => `${a}360.0${c}280.0${e}${m[6]}${g}${(360 + w / 2).toFixed(1)}${i}295.0${k}`),
-          matched: true,
-        };
-      }, 'pill-obscures-unrelated-edge', 1],
-
-      // (h1) self-loop ports collapsed onto single point -> endpoint-attachment
-      ['loop-single-port', h => h.replace(
-        /(<path id="ep-v0-t1" class="edge-track edge-flow" data-path-id="ep-v0-t1" d=")[^"]+(")/,
-        '$1M 590 140 L 590 96 L 600 96 L 590 96 L 590 140$2',
-      ), 'endpoint-attachment', 1],
-
-      // (h2) verified marker refX shifted -> detached arrowTip
-      ['loop-marker-refx-shift', h => h.replace(
-        'marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="8.8"',
-        'marker id="arrow-v0-amber" viewBox="0 0 10 10" refX="2.0"',
-      ), 'endpoint-attachment', 1],
-
-      // (h3) verified marker refY shifted laterally (refY 5 -> 9) -> endpoint-attachment
-      ['loop-marker-refy-shift', h => {
-        const re = /(<marker id="arrow-v0-amber"[^>]*refY=")5(")/;
-        return { html: h.replace(re, '$19$2'), matched: re.test(h) };
-      }, 'endpoint-attachment', 1],
-
-      // (h4) verified marker missing internal <path> shape -> endpoint-attachment
-      ['loop-marker-missing-shape', h => {
-        const re = /(<marker id="arrow-v0-amber"[^>]*>)<path [^>]*\/>(<\/marker>)/;
-        return { html: h.replace(re, '$1$2'), matched: re.test(h) };
-      }, 'endpoint-attachment', 1],
-
-      // (h5) verified marker replaced with degenerate zero-area unstroked path "M 0 0 L 10 5 Z" -> endpoint-attachment
-      ['loop-marker-zero-area', h => {
-        const re = /(<marker id="arrow-v0-amber"[^>]*><path d=")[^"]+(" class="marker-amber"\/>)/;
-        return { html: h.replace(re, '$1M 0 0 L 10 5 Z$2'), matched: re.test(h) };
-      }, 'endpoint-attachment', 1],
-
-      // (h6) verified marker set to opacity="0" -> endpoint-attachment
-      ['loop-marker-opacity-zero', h => {
-        const re = /(<marker id="arrow-v0-amber")/;
-        return { html: h.replace(re, '$1 opacity="0"'), matched: re.test(h) };
-      }, 'endpoint-attachment', 1],
-
-      // (h7) verified marker stroke-only with stroke-opacity="0" -> endpoint-attachment
-      ['loop-marker-stroke-opacity-zero', h => {
-        const re = /(<marker id="arrow-v0-amber"[^>]*>)<path [^>]*class="marker-amber"\/>/;
-        return { html: h.replace(re, '$1<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" style="fill:none;stroke:red;stroke-width:2;stroke-opacity:0"/>'), matched: re.test(h) };
-      }, 'endpoint-attachment', 1],
-
-      // (i1) global #diagram-source-index duplicate article with identical ID -> completeness
-      ['dup-index-article', h => {
-        const m = h.match(/<article class="idx-item" data-item-id="tr:t_start"[\s\S]*?<\/article>/);
-        return { html: m ? h.replace(m[0], `${m[0]}\n${m[0]}`) : h, matched: Boolean(m) };
-      }, 'completeness', 1],
-
-      // (i2) simultaneously delete BOTH trigger pill and matching <article> -> completeness via #lifecycle-meta
-      ['remove-trigger-and-article', h => {
-        const pillRe = /<g class="edge-label-group[^"]*"[^>]*data-item-id="tr:t_start"[\s\S]*?<\/g>/;
-        const artRe = /<article class="idx-item" data-item-id="tr:t_start"[\s\S]*?<\/article>/;
-        const m1 = pillRe.test(h);
-        const m2 = artRe.test(h);
-        return { html: h.replace(pillRe, '').replace(artRe, ''), matched: m1 && m2 };
-      }, 'completeness', 1],
-
-      // (i3) inject orphan extra <article> into #diagram-source-index -> completeness
-      ['orphan-index-article', h => {
-        const marker = '<div class="idx-grid">';
-        return {
-          html: h.replace(marker, `${marker}\n<article class="idx-item" data-item-id="tr:orphan_ghost"><h3 class="idx-title">Orphan</h3><p class="idx-desc">Ghost</p></article>`),
-          matched: h.includes(marker),
-        };
-      }, 'completeness', 1],
-
-      // (j) link parity tampered inside populateAndShow -> citation-parity
-      ['link-parity-mismatch', h => h.replace(
-        "a.textContent = labelText;",
-        "a.textContent = labelText + ' (tampered)';",
-      ), 'citation-parity', 1],
-
-      // (k1) strip BOTH hover-steal-focus guards -> verify BOTH matched!
-      ['hover-steal-focus', h => {
-        let count = 0;
-        const out = h.replaceAll("if (sm.mode === 'pinned' || trigFocus || popFocusWithin) return;", () => {
-          count += 1;
-          return "if (sm.mode === 'pinned') return;";
-        });
-        return { html: out, matched: count === 2 };
-      }, 'popover-usability', 1],
-
-      // (k2) restore fast sweep cancelling active closeTimer bug -> popover-usability
-      ['sweep-strands-old-preview', h => {
-        const target = "clearTimeout(sm.hoverTimer);\n          sm.hoverTimer = 0;";
-        return { html: h.replace(target, "clearAllTimers();"), matched: h.includes(target) };
-      }, 'popover-usability', 1],
-
-      // (k2b) remove 90ms hoverTimer debounce delay so fast sweep flashes open -> popover-usability
-      ['sweep-no-hover-timer', h => {
-        const target = "}, 90);";
-        return { html: h.replace(target, "}, 0);"), matched: h.includes(target) };
-      }, 'popover-usability', 1],
-
-      // (k3) strip !trigFocus (+ !liveFocused) from BOTH scheduleClose & closeTimer callback -> popover-usability
-      ['close-timer-no-focus-recheck', h => {
-        let count = 0;
-        const out = h
-          .replace("if (sm.mode !== 'preview' || trigHover || trigFocus || popHover || popFocusWithin) return;", () => { count += 1; return "if (sm.mode !== 'preview' || trigHover || popHover || popFocusWithin) return;"; })
-          .replace("if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered)", () => { count += 1; return "if (sm.mode === 'preview' && !trigHover && !popHover && !popFocusWithin && !liveHovered)"; });
-        return { html: out, matched: count === 2 };
-      }, 'popover-usability', 1],
-
-      // (k4) strip pinned refocus retention in focusin -> popover-usability
-      ['pinned-refocus-downgrade', h => {
-        const re = /if \(sm\.mode === 'pinned' && sm\.activeEl === el\) \{[\s\S]*?return;\s*\}/;
-        return { html: h.replace(re, '/* pinned retention removed */'), matched: re.test(h) };
-      }, 'popover-usability', 1],
-
-      // (k5) strip ALL suppressedEl guards (pointerenter + focusin, verify BOTH matched!) -> popover-usability
-      ['escape-reopen', h => {
-        let count = 0;
-        const out = h.replaceAll("if (sm.suppressedEl === el) return;", () => {
-          count += 1;
-          return "/* suppressedEl removed */";
-        });
-        return { html: out, matched: count === 2 };
-      }, 'popover-usability', 1],
-
-      // (k6) strip popover links ONLY under <=420px narrow viewport so desktop passes while 390px catches -> popover-usability
-      ['narrow-no-pop-links-390', h => {
-        const target = "popSources.replaceChildren(...linkRows);";
-        return {
-          html: h.replace(target, "popSources.replaceChildren(...(window.innerWidth <= 420 ? [] : linkRows));"),
-          matched: h.includes(target),
-        };
-      }, 'popover-usability', 1],
-
-      // (k7) remove href (leaving tabIndex=0) ONLY under <=420px narrow viewport -> popover-usability
-      ['narrow-no-pop-link-href-390', h => {
-        const target = "row.append(a, loc);";
-        return {
-          html: h.replace(target, "if (window.innerWidth <= 420) { a.removeAttribute('href'); a.tabIndex = 0; } row.append(a, loc);")
-            .replace("row.append(a);", "if (window.innerWidth <= 420) { a.removeAttribute('href'); a.tabIndex = 0; } row.append(a);"),
-          matched: h.includes(target) && h.includes("row.append(a);"),
-        };
-      }, 'popover-usability', 1],
-
-      // (l1) missing rpr-diagram-ready emission -> embedded-height-sync FAIL
-      ['missing-rpr-ready', h => {
-        const readyStmt = "window.parent.postMessage({ type: 'rpr-diagram-ready', diagramId }, '*');";
-        return { html: h.replace(readyStmt, '/* ready removed */'), matched: h.includes(readyStmt) };
-      }, 'embedded-height-sync', 1],
-
-      // (l1b) monotonic non-shrinking height reporter (960 -> 390 -> 960 stays inflated) -> embedded-height-sync FAIL
-      ['embedded-no-shrink-960', h => {
-        const target = "if (h > 0 && Math.abs(h - lastReportedHeight) >= 1) {";
-        return { html: h.replace(target, "if (h > lastReportedHeight) {"), matched: h.includes(target) };
-      }, 'embedded-height-sync', 1],
-
-      // (l1c) short diagram falsely reports height: 3000 -> embedded-height-sync FAIL
-      ['embedded-fake-tall-height', h => {
-        const target = "const h = measureNaturalHeight();";
-        return { html: h.replace(target, "const h = 3000;"), matched: h.includes(target) };
-      }, 'embedded-height-sync', 1],
-
-      // (l2) missing #lifecycle-meta -> UNVERIFIED exit 2
-      ['missing-meta-unverified', h => h.replace(
-        /<script id="lifecycle-meta"[^>]*>[\s\S]*?<\/script>/,
-        '',
-      ), null, 2],
-    ];
-    const lcNegs = [];
-    for (const [label, fn, expCheck, expExit] of lcNegSpecs) {
-      lcNegs.push(await runLifecycleNeg(label, fn, expCheck, expExit));
+    t13Positive = { rRenderPos, rCheckPos, rRenderStrict, rCheckStrict, rRenderResp, rCheckResp,
+      rCheckTall, embSpoofCheck, renderRejectResults, renderRejectedOk };
+    for (const [label, fn, expCheck, expExit] of lcNegSpecs.filter(t13PopoverNegative)) {
+      t13Negatives.set(label, await runLifecycleNeg(workRoot, label, fn, expCheck, expExit));
     }
+  }, { serial: true, shardCost: 65 });
 
+  cases.add("T13/mutations", async (_results, workRoot) => {
+    for (const [label, fn, expCheck, expExit] of lcNegSpecs.filter(entry => !t13PopoverNegative(entry))) {
+      t13Negatives.set(label, await runLifecycleNeg(workRoot, label, fn, expCheck, expExit));
+    }
+  }, { after: ['T13/fast-sweep'], cost: 95, shardCost: 125 });
+
+  cases.add("T13", async (results) => {
+    const record = resultRecorder(results);
+    const { rRenderPos, rCheckPos, rRenderStrict, rCheckStrict, rRenderResp, rCheckResp,
+      rCheckTall, embSpoofCheck, renderRejectResults, renderRejectedOk } = t13Positive;
+    const lcNegs = lcNegSpecs.map(([label]) => t13Negatives.get(label));
     const t13Passed = rRenderPos.status === 0
       && rCheckPos.status === 'PASS'
       && rRenderStrict.status === 0
@@ -2882,144 +2954,444 @@ try {
         tallViolations: rCheckTall.violations,
       },
     );
-  }
+  }, { after: ['T13/fast-sweep', 'T13/mutations'] });
 
   // T14: Sequence diagram comprehensive positive & verified-mutation negative suite
-  {
-    const makeSequenceSpec = ({
-      diagramId = 'seq-pos-full',
-      citationMode = 'optional',
-      layoutMode = 'tabs',
-      includeCite = false,
-      wide6 = false,
-    } = {}) => {
-      const mkCite = (relPath, s, e) => (includeCite
-        ? [{ source: GIT_SOURCE, path: relPath, start: s, end: e }]
-        : [{ label: '设计文档', href: 'https://example.com/seq-spec' }]);
-      const participants = [
-        { id: 'ui', title: '调用端控制台', code: 'ClientUI', role: 'caller', kind: 'actor', tone: 'blue', summary: '发起调用并展示阻塞审批弹窗。', citations: mkCite('src/ui.ts', 10, 24) },
-        { id: 'orch', title: '编排调度器', code: 'Orchestrator', role: 'coordinator', kind: 'service', tone: 'blue', summary: '维护租约并按阶段推进执行。', citations: mkCite('src/orch.ts', 40, 88) },
-        { id: 'gate', title: '审批闸门', code: 'ApprovalGate', role: 'policy', kind: 'queue', tone: 'amber', summary: '策略命中后挂起并等待一次性放行。', citations: mkCite('src/gate.ts', 12, 35) },
-        { id: 'worker', title: '沙箱执行器', code: 'WorkerRunner', role: 'sandbox', kind: 'external', tone: 'green', summary: '按需创建并在释放时彻底销毁。', citations: mkCite('src/worker.ts', 5, 42) },
-      ];
-      if (wide6) {
-        participants.push(
-          { id: 'audit', title: '审计归档服务', code: 'AuditSink', role: 'logger', kind: 'store', tone: 'purple', summary: '持久化合规事件流。', citations: mkCite('src/audit.ts', 1, 20) },
-          { id: 'obs', title: '遥测观测总线', code: 'TelemetryBus', role: 'metrics', kind: 'queue', tone: 'amber', summary: '采集端到端时延指标。', citations: mkCite('src/obs.ts', 1, 15) },
-        );
-      }
-      const messages = [
-        { id: 'm1', from: 'ui', to: 'orch', kind: 'sync', label: 'submitTask(args)', activate: 'from', summary: '提交请求并开启控制台长激活条。', citations: mkCite('src/orch.ts', 45, 50) },
-        { id: 'm2', from: 'orch', to: 'orch', kind: 'self', label: 'acquirePolicyLock()', note: '局部锁保护策略快照', citations: mkCite('src/orch.ts', 51, 58) },
-        { id: 'm3', from: 'orch', to: 'gate', kind: 'sync', label: 'requestApproval(runId)', activate: true, summary: '进入敏感工具审批等待。', citations: mkCite('src/gate.ts', 15, 22) },
-        { id: 'm4', from: 'gate', to: 'ui', kind: 'async', label: 'pushApprovalCard()', summary: '异步推送审批通知卡片。', citations: mkCite('src/ui.ts', 30, 38) },
-        { id: 'm5', from: 'ui', to: 'gate', kind: 'sync', label: 'approveOnce(token)', deactivate: 'to', summary: '授予单次授权并结束闸门激活。', citations: mkCite('src/gate.ts', 24, 30) },
-        { id: 'm6', from: 'orch', to: 'worker', kind: 'create', label: 'spawnSandbox(lease)', activate: true, summary: '动态拉起沙箱并自头框底起开启激活条。', citations: mkCite('src/worker.ts', 8, 16) },
-        { id: 'm7', from: 'orch', to: 'worker', kind: 'sync', label: 'execPayload(step1)', summary: '投递沙箱子步骤指令。', citations: mkCite('src/worker.ts', 18, 28) },
-        { id: 'm8', from: 'orch', to: 'worker', kind: 'destroy', label: 'destroySandbox()', summary: '销毁沙箱并自动收束未闭激活条。', citations: mkCite('src/worker.ts', 30, 39) },
-        { id: 'm9', from: 'orch', to: 'ui', kind: 'reply', label: 'returnOutcome(ok)', deactivate: 'to', summary: '在销毁后向控制台返回最终结果。', citations: mkCite('src/orch.ts', 80, 86) },
-        { id: 'm10', from: wide6 ? 'ui' : 'ui', to: wide6 ? 'obs' : 'orch', kind: 'async', label: 'speculativeTelemetry()', certainty: 'unverified' },
-      ];
-      if (wide6) {
-        messages.splice(9, 0, {
-          id: 'm9b', from: 'orch', to: 'audit', kind: 'async', label: 'flushAuditRecord()', summary: '异步写入跨多列审计存储。', citations: mkCite('src/audit.ts', 4, 15),
-        });
-      }
-      const view0 = {
-        id: 'main',
-        tabLabel: '主时序全链',
-        title: '多方审批与动态沙箱严格时序',
-        subtitle: 'create/destroy + 互斥激活 + alt/loop 共享末步嵌套',
-        ...(layoutMode === 'responsive' ? { minWidth: 760 } : {}),
-        participants,
-        messages,
-        activations: [
-          { id: 'act-orch-outer', participant: 'orch', startMsg: 'm1', endMsg: 'm9', tone: 'blue' },
-          { id: 'act-orch-nested', participant: 'orch', startMsg: 'm2', endMsg: 'm3', tone: 'purple' },
-        ],
-        fragments: [
-          {
-            id: 'frag-self-opt',
-            kind: 'opt',
-            operands: [
-              { guard: '单列自调用守卫', messageIds: ['m2'] },
-            ],
-          },
-          {
-            id: 'frag-branch',
-            kind: 'alt',
-            summary: '审批挂起分支与动态沙箱生命周期分支。',
-            citations: mkCite('src/orch.ts', 60, 79),
-            operands: [
-              { guard: '敏感策略待批', messageIds: ['m3', 'm4', 'm5'] },
-              { guard: '沙箱执行周期', messageIds: ['m6', 'm7', 'm8'] },
-            ],
-          },
-          {
-            id: 'frag-exec-loop',
-            kind: 'loop',
-            summary: '共享 alt 末步 m8 的内嵌循环，验证紧邻后续非成员 m9。',
-            citations: mkCite('src/worker.ts', 18, 39),
-            operands: [
-              { guard: '单轮执行与销毁', messageIds: ['m7', 'm8'] },
-            ],
-          },
-        ],
-      };
-
-      if (layoutMode === 'responsive') {
-        const narrow = JSON.parse(JSON.stringify(view0));
-        narrow.id = 'compact';
-        narrow.minWidth = 0;
-        narrow.colGap = 150;
-        narrow.stepGap = 18;
-        narrow.participants.forEach(p => { p.showBottomMirror = false; });
-        return { diagramId, title: '响应式时序测试', subtitle: '0/760 断点严格同内容不变式', citationMode, layoutMode: 'responsive', views: [narrow, view0] };
-      }
-      const views = [view0];
-      if (!wide6 && !includeCite) {
-        const view1 = JSON.parse(JSON.stringify(view0));
-        view1.id = 'recovery';
-        view1.tabLabel = '异常回收分支';
-        view1.title = '超时清理与未证实补偿';
-        // Add an anonymous interactive message in each view + an explicit ID matching anon pattern to prove disjoint isolation
-        view0.messages.push({ from: 'ui', to: 'orch', kind: 'sync', label: 'view0Anon()', summary: 'tab1 anon', citations: [{ label: 'Tab1Link', href: 'https://example.com/tab1' }] });
-        view1.messages.push({ from: 'ui', to: 'orch', kind: 'sync', label: 'view1Anon()', summary: 'tab2 anon', citations: [{ label: 'Tab2Link', href: 'https://example.com/tab2' }] });
-        view1.messages.push({ id: 'main:m11', from: 'orch', to: 'ui', kind: 'reply', label: 'explicitClashKey()', summary: 'explicit id matching view0 anon name', citations: [{ label: 'MixedExplicitLink', href: 'https://example.com/mixed-explicit' }] });
-        views.push(view1);
-      }
-      return { diagramId, title: '严格时序回归矩阵', subtitle: '全要素与双视图校验', citationMode, layoutMode, views };
+  const makeSequenceSpec = ({
+    diagramId = 'seq-pos-full',
+    citationMode = 'optional',
+    layoutMode = 'tabs',
+    includeCite = false,
+    wide6 = false,
+  } = {}) => {
+    const mkCite = (relPath, s, e) => (includeCite
+      ? [{ source: GIT_SOURCE, path: relPath, start: s, end: e }]
+      : [{ label: '设计文档', href: 'https://example.com/seq-spec' }]);
+    const participants = [
+      { id: 'ui', title: '调用端控制台', code: 'ClientUI', role: 'caller', kind: 'actor', tone: 'blue', summary: '发起调用并展示阻塞审批弹窗。', citations: mkCite('src/ui.ts', 10, 24) },
+      { id: 'orch', title: '编排调度器', code: 'Orchestrator', role: 'coordinator', kind: 'service', tone: 'blue', summary: '维护租约并按阶段推进执行。', citations: mkCite('src/orch.ts', 40, 88) },
+      { id: 'gate', title: '审批闸门', code: 'ApprovalGate', role: 'policy', kind: 'queue', tone: 'amber', summary: '策略命中后挂起并等待一次性放行。', citations: mkCite('src/gate.ts', 12, 35) },
+      { id: 'worker', title: '沙箱执行器', code: 'WorkerRunner', role: 'sandbox', kind: 'external', tone: 'green', summary: '按需创建并在释放时彻底销毁。', citations: mkCite('src/worker.ts', 5, 42) },
+    ];
+    if (wide6) {
+      participants.push(
+        { id: 'audit', title: '审计归档服务', code: 'AuditSink', role: 'logger', kind: 'store', tone: 'purple', summary: '持久化合规事件流。', citations: mkCite('src/audit.ts', 1, 20) },
+        { id: 'obs', title: '遥测观测总线', code: 'TelemetryBus', role: 'metrics', kind: 'queue', tone: 'amber', summary: '采集端到端时延指标。', citations: mkCite('src/obs.ts', 1, 15) },
+      );
+    }
+    const messages = [
+      { id: 'm1', from: 'ui', to: 'orch', kind: 'sync', label: 'submitTask(args)', activate: 'from', summary: '提交请求并开启控制台长激活条。', citations: mkCite('src/orch.ts', 45, 50) },
+      { id: 'm2', from: 'orch', to: 'orch', kind: 'self', label: 'acquirePolicyLock()', note: '局部锁保护策略快照', citations: mkCite('src/orch.ts', 51, 58) },
+      { id: 'm3', from: 'orch', to: 'gate', kind: 'sync', label: 'requestApproval(runId)', activate: true, summary: '进入敏感工具审批等待。', citations: mkCite('src/gate.ts', 15, 22) },
+      { id: 'm4', from: 'gate', to: 'ui', kind: 'async', label: 'pushApprovalCard()', summary: '异步推送审批通知卡片。', citations: mkCite('src/ui.ts', 30, 38) },
+      { id: 'm5', from: 'ui', to: 'gate', kind: 'sync', label: 'approveOnce(token)', deactivate: 'to', summary: '授予单次授权并结束闸门激活。', citations: mkCite('src/gate.ts', 24, 30) },
+      { id: 'm6', from: 'orch', to: 'worker', kind: 'create', label: 'spawnSandbox(lease)', activate: true, summary: '动态拉起沙箱并自头框底起开启激活条。', citations: mkCite('src/worker.ts', 8, 16) },
+      { id: 'm7', from: 'orch', to: 'worker', kind: 'sync', label: 'execPayload(step1)', summary: '投递沙箱子步骤指令。', citations: mkCite('src/worker.ts', 18, 28) },
+      { id: 'm8', from: 'orch', to: 'worker', kind: 'destroy', label: 'destroySandbox()', summary: '销毁沙箱并自动收束未闭激活条。', citations: mkCite('src/worker.ts', 30, 39) },
+      { id: 'm9', from: 'orch', to: 'ui', kind: 'reply', label: 'returnOutcome(ok)', deactivate: 'to', summary: '在销毁后向控制台返回最终结果。', citations: mkCite('src/orch.ts', 80, 86) },
+      { id: 'm10', from: wide6 ? 'ui' : 'ui', to: wide6 ? 'obs' : 'orch', kind: 'async', label: 'speculativeTelemetry()', certainty: 'unverified' },
+    ];
+    if (wide6) {
+      messages.splice(9, 0, {
+        id: 'm9b', from: 'orch', to: 'audit', kind: 'async', label: 'flushAuditRecord()', summary: '异步写入跨多列审计存储。', citations: mkCite('src/audit.ts', 4, 15),
+      });
+    }
+    const view0 = {
+      id: 'main',
+      tabLabel: '主时序全链',
+      title: '多方审批与动态沙箱严格时序',
+      subtitle: 'create/destroy + 互斥激活 + alt/loop 共享末步嵌套',
+      ...(layoutMode === 'responsive' ? { minWidth: 760 } : {}),
+      participants,
+      messages,
+      activations: [
+        { id: 'act-orch-outer', participant: 'orch', startMsg: 'm1', endMsg: 'm9', tone: 'blue' },
+        { id: 'act-orch-nested', participant: 'orch', startMsg: 'm2', endMsg: 'm3', tone: 'purple' },
+      ],
+      fragments: [
+        {
+          id: 'frag-self-opt',
+          kind: 'opt',
+          operands: [
+            { guard: '单列自调用守卫', messageIds: ['m2'] },
+          ],
+        },
+        {
+          id: 'frag-branch',
+          kind: 'alt',
+          summary: '审批挂起分支与动态沙箱生命周期分支。',
+          citations: mkCite('src/orch.ts', 60, 79),
+          operands: [
+            { guard: '敏感策略待批', messageIds: ['m3', 'm4', 'm5'] },
+            { guard: '沙箱执行周期', messageIds: ['m6', 'm7', 'm8'] },
+          ],
+        },
+        {
+          id: 'frag-exec-loop',
+          kind: 'loop',
+          summary: '共享 alt 末步 m8 的内嵌循环，验证紧邻后续非成员 m9。',
+          citations: mkCite('src/worker.ts', 18, 39),
+          operands: [
+            { guard: '单轮执行与销毁', messageIds: ['m7', 'm8'] },
+          ],
+        },
+      ],
     };
 
+    if (layoutMode === 'responsive') {
+      const narrow = JSON.parse(JSON.stringify(view0));
+      narrow.id = 'compact';
+      narrow.minWidth = 0;
+      narrow.colGap = 150;
+      narrow.stepGap = 18;
+      narrow.participants.forEach(p => { p.showBottomMirror = false; });
+      return { diagramId, title: '响应式时序测试', subtitle: '0/760 断点严格同内容不变式', citationMode, layoutMode: 'responsive', views: [narrow, view0] };
+    }
+    const views = [view0];
+    if (!wide6 && !includeCite) {
+      const view1 = JSON.parse(JSON.stringify(view0));
+      view1.id = 'recovery';
+      view1.tabLabel = '异常回收分支';
+      view1.title = '超时清理与未证实补偿';
+      // Add an anonymous interactive message in each view + an explicit ID matching anon pattern to prove disjoint isolation
+      view0.messages.push({ from: 'ui', to: 'orch', kind: 'sync', label: 'view0Anon()', summary: 'tab1 anon', citations: [{ label: 'Tab1Link', href: 'https://example.com/tab1' }] });
+      view1.messages.push({ from: 'ui', to: 'orch', kind: 'sync', label: 'view1Anon()', summary: 'tab2 anon', citations: [{ label: 'Tab2Link', href: 'https://example.com/tab2' }] });
+      view1.messages.push({ id: 'main:m11', from: 'orch', to: 'ui', kind: 'reply', label: 'explicitClashKey()', summary: 'explicit id matching view0 anon name', citations: [{ label: 'MixedExplicitLink', href: 'https://example.com/mixed-explicit' }] });
+      views.push(view1);
+    }
+    return { diagramId, title: '严格时序回归矩阵', subtitle: '全要素与双视图校验', citationMode, layoutMode, views };
+  };
+
+  const runSequenceNeg = async (workRoot, label, mutateFn, expectedCheck, expectedExit = 1, baseHtml, detailRe = null) => {
+    const mutated = mutateFn(baseHtml);
+    const htmlText = typeof mutated === 'string' ? mutated : mutated.html;
+    const matched = typeof mutated === 'string' ? htmlText !== baseHtml : Boolean(mutated.matched && htmlText !== baseHtml);
+    const p = join(workRoot, `seq-neg-${label}.html`);
+    writeFileSync(p, htmlText, 'utf8');
+    const cliSample = label === 'label-hit-lifeline' || label === 'missing-meta-unverified';
+    const r = cliSample
+      ? await runNodeAsync(cliScript, ['check', 'sequence', p])
+      : checkReceipt(await verifySequenceDiagram(p));
+    const matchingViolations = expectedCheck === null
+      ? []
+      : (r.json?.violations ?? []).filter(v => v.check === expectedCheck);
+    const hasCheck = expectedCheck === null
+      ? true
+      : (detailRe
+        ? matchingViolations.some(v => detailRe.test(v.detail || ''))
+        : matchingViolations.length > 0);
+    const statusOk = r.status === expectedExit && (expectedExit !== 2 || r.json?.status === 'UNVERIFIED');
+    return { label, matched, status: r.status, verdict: r.json?.status, hasCheck,
+      reason: r.json?.reason, violations: r.json?.violations, ok: matched && statusOk && hasCheck };
+  };
+
+  const makeSequenceNegativeSpecs = (seqPosHtml, seqStrictHtml) => [
+    // (f-unv) Missing #sequence-meta & missing data-geometry-contract -> UNVERIFIED exit 2
+    ['missing-meta-unverified', h => h.replace(/<script id="sequence-meta"[^>]*>[\s\S]*?<\/script>/, ''), null, 2],
+    ['missing-contract-unverified', h => h.replace('data-geometry-contract="1"', ''), null, 2],
+
+    // (g) Shift message cushion over middle lifeline, guard pill over activation bar & guard pill onto m3 arrowTip -> label-and-guard-clearance
+    ['label-hit-lifeline', h => {
+      const re = /(<g class="msg-label-group[^>]*data-msg-id="m3"[\s\S]*?<rect class="msg-hit-cushion" x=")(\d+(?:\.\d+)?)"/;
+      const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) - 180}"`);
+      return { html: next, matched: re.test(h) };
+    }, 'label-and-guard-clearance', 1],
+    ['guard-hit-activation', h => {
+      const re = /(<g class="frag-guard-group" data-frag-id="frag-branch" data-operand-idx="0"[\s\S]*?<rect class="frag-guard-pill" x=")(\d+(?:\.\d+)?)"/;
+      const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) - 200}"`);
+      return { html: next, matched: re.test(h) };
+    }, 'label-and-guard-clearance', 1],
+    ['guard-hit-arrow-tip', h => {
+      const m3Path = /<g class="msg-group[^>]*data-msg-id="m3"[\s\S]*?<path[^>]*d="M (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) L (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)"/.exec(h);
+      const grdRe = /(<g class="frag-guard-group" data-frag-id="frag-branch" data-operand-idx="0">[\s\S]*?<rect class="frag-guard-pill" x=")(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)" width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)"([^>]*\/>\s*<text class="frag-guard-txt" x=")(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)"/;
+      if (!m3Path || !grdRe.test(h)) return { html: h, matched: false };
+      const tipX = Number(m3Path[3]);
+      const tipY = Number(m3Path[4]);
+      const next = h.replace(grdRe, (_, pre, _ox, _oy, w, ht, mid, _tx, _ty) => {
+        const nx = Math.round(tipX - Number(w) / 2);
+        const ny = Math.round(tipY - Number(ht) / 2);
+        return `${pre}${nx}" y="${ny}" width="${w}" height="${ht}"${mid}${nx + 8}" y="${ny + 13}"`;
+      });
+      return { html: next, matched: next !== h };
+    }, 'label-and-guard-clearance', 1, seqPosHtml, /arrowTip|arrowhead/],
+
+    // (h1) Message Y inverted backwards -> message-order-and-endpoint
+    ['msg-y-inverted', h => {
+      const re = /(<g class="msg-group[^>]*data-msg-id="m4"[\s\S]*?<path id="[^"]+" class="msg-line"[^>]*d=")M ([^"]+)"/;
+      const next = h.replace(re, '$1M 100 120 L 200 120"');
+      return { html: next, matched: re.test(h) };
+    }, 'message-order-and-endpoint', 1],
+
+    // (h2) Shift <marker refX> so arrowTip detaches from target edge -> message-order-and-endpoint
+    ['marker-refx-detached', h => {
+      const target = '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8"';
+      return { html: h.replace(target, '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="3.0"'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+
+    // (h3) Empty marker & degenerate single-point marker shape (no synthesized fake tip) -> message-order-and-endpoint
+    ['empty-marker-rejected', h => {
+      const target = '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/></marker>';
+      return { html: h.replace(target, '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"></marker>'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+    ['degenerate-point-marker', h => {
+      const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
+      return { html: h.replace(target, '<path d="M 8.8 5" class="marker-solid-blue"/>'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+    ['multi-move-zero-len-marker', h => {
+      const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
+      return { html: h.replace(target, '<path d="M 1.2 1.4 M 8.8 5 M 1.2 8.6" class="marker-solid-blue"/>'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+    ['trailing-move-marker', h => {
+      const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
+      return { html: h.replace(target, '<path d="M 1.2 1.4 L 1.2 8.6 M 8.8 5" class="marker-solid-blue"/>'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+    ['invisible-opacity-marker', h => {
+      const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
+      return { html: h.replace(target, '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" opacity="0" class="marker-solid-blue"/>'), matched: h.includes(target) };
+    }, 'message-order-and-endpoint', 1],
+    ['solid-marker-fill-opacity-0', h => {
+      const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
+      return { html: h.replace(target, '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" fill-opacity="0" class="marker-solid-blue"/>'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+    ['open-marker-stroke-opacity-0', h => {
+      const target = 'fill="none" class="marker-open-purple"';
+      return { html: h.replace(target, 'fill="none" stroke-opacity="0" class="marker-open-purple"'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+    ['solid-marker-srgb-alpha-0', h => {
+      const target = '.marker-solid-blue { fill: var(--blue-accent); }';
+      return { html: h.replace(target, '.marker-solid-blue { fill: color(srgb 1 0 0 / 0); }'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+    ['open-marker-srgb-alpha-0', h => {
+      const target = '.marker-open-purple { stroke: var(--purple-accent); }';
+      return { html: h.replace(target, '.marker-open-purple { stroke: color(srgb 1 0 0 / 0); }'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+
+    // (h4) Move created participant DOM header so create arrow misses DOM header edge -> message-order-and-endpoint
+    ['create-dom-header-detached', h => {
+      const re = /(<g class="node part-node[^"]*" data-item-id="part:worker"[\s\S]*?<rect class="part-bg" x=")(\d+(?:\.\d+)?)"/;
+      const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) + 40}"`);
+      return { html: next, matched: re.test(h) };
+    }, 'message-order-and-endpoint', 1],
+
+    // (i1) Shrink outer alt frag-box so nested loop fails 8u containment -> fragment-containment
+    ['shrink-outer-frag-box', h => {
+      const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<rect class="frag-box" x="[^"]+" y="[^"]+" width="[^"]+" height=")(\d+(?:\.\d+)?)"/;
+      const next = h.replace(re, (_, pre, ht) => `${pre}${Math.max(40, Number(ht) - 24)}"`);
+      return { html: next, matched: re.test(h) };
+    }, 'fragment-containment', 1],
+
+    // (i2) Move alt operand divider directly inside child fragment bounds -> fragment-containment
+    ['divider-crosses-child-frag', h => {
+      const loopM = /<g class="fragment-group" data-frag-id="frag-exec-loop"[\s\S]*?<rect class="frag-box" x="[^"]+" y="(\d+(?:\.\d+)?)"/.exec(h);
+      const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<line class="frag-divider" data-operand-idx="1" x1="[^"]+" y1=")(\d+(?:\.\d+)?)" x2="([^"]+)" y2="(\d+(?:\.\d+)?)"/;
+      if (!loopM || !re.test(h)) return { html: h, matched: false };
+      const badY = Number(loopM[1]) + 25;
+      const next = h.replace(re, (_, pre, _y1, x2) => `${pre}${badY}" x2="${x2}" y2="${badY}"`);
+      return { html: next, matched: next !== h };
+    }, 'fragment-containment', 1],
+
+    // (i3) Move alt operand divider onto non-nested member message m6 path -> fragment-containment
+    ['divider-hit-member-msg', h => {
+      const m6M = /<g class="msg-group[^>]*data-msg-id="m6"[\s\S]*?<path[^>]*d="M \d+(?:\.\d+)? (\d+(?:\.\d+)?) L/.exec(h);
+      const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<line class="frag-divider" data-operand-idx="1" x1="[^"]+" y1=")(\d+(?:\.\d+)?)" x2="([^"]+)" y2="(\d+(?:\.\d+)?)"/;
+      if (!m6M || !re.test(h)) return { html: h, matched: false };
+      const m6Y = Number(m6M[1]);
+      const next = h.replace(re, (_, pre, _y1, x2) => `${pre}${m6Y}" x2="${x2}" y2="${m6Y}"`);
+      return { html: next, matched: next !== h };
+    }, 'fragment-containment', 1, seqPosHtml, /collides with message "m6"/],
+
+    // (j1) Inject arrow + animateMotion onto unverified message -> unverified-contract
+    ['unverified-with-arrow', h => {
+      const target = '<g class="msg-group msg-unverified"';
+      const sub = '<g class="msg-group msg-unverified"';
+      const re = /(<g class="msg-group msg-unverified"[\s\S]*?<path id="([^"]+)" class="msg-line" data-path-id="[^"]+" d="[^"]+")\/>/;
+      const next = h.replace(re, '$1 marker-end="url(#arr-v0-open-amber)"/><circle class="msg-particle" r="2.8"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#$2"/></animateMotion></circle>');
+      return { html: next, matched: h.includes(target) && re.test(h) };
+    }, 'unverified-contract', 1],
+
+    // (j2) Freeze @keyframes seqFlow while keeping particles moving -> animation-parity
+    ['freeze-seqflow-dash', h => {
+      const target = '@keyframes seqFlow {\n      from { stroke-dashoffset: 20; }\n      to { stroke-dashoffset: 0; }\n    }';
+      const altTarget = target.replace(/\n/g, '\r\n');
+      const matched = h.includes(target) || h.includes(altTarget);
+      const rep = '@keyframes seqFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 20; } }';
+      return { html: h.includes(target) ? h.replace(target, rep) : h.replace(altTarget, rep), matched };
+    }, 'animation-parity', 1],
+
+    // (j3) Strip particle from a verified message -> animation-parity
+    ['strip-verified-particle', h => {
+      const re = /(<g class="msg-group msg-sync tone-blue" data-path-id="sp-v0-m0"[\s\S]*?)<circle class="msg-particle"[\s\S]*?<\/circle>/;
+      return { html: h.replace(re, '$1'), matched: re.test(h) };
+    }, 'animation-parity', 1],
+
+    // (j4) Flatten dashed async line into solid stroke-dasharray: none -> animation-parity
+    ['async-solid-dasharray', h => {
+      const target = '.msg-async .msg-line { stroke-dasharray: 6 4;';
+      return { html: h.replace(target, '.msg-async .msg-line { stroke-dasharray: none;'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+
+    // (j4b) Swap dotted (2 5) and dashed (6 4 / 5 3) patterns -> animation-parity
+    ['dashed-dotted-swapped', h => {
+      const t1 = '.msg-async .msg-line { stroke-dasharray: 6 4;';
+      const t2 = '.msg-reply .msg-line { stroke-dasharray: 5 3;';
+      const t3 = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5;';
+      const matched = h.includes(t1) && h.includes(t2) && h.includes(t3);
+      const next = h
+        .replace(t1, '.msg-async .msg-line { stroke-dasharray: 2 5;')
+        .replace(t2, '.msg-reply .msg-line { stroke-dasharray: 2 5;')
+        .replace(t3, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 6 4;');
+      return { html: next, matched };
+    }, 'animation-parity', 1],
+
+    // (j4c) Percentage units in unverified stroke-dasharray -> unverified-contract
+    ['unverified-percent-dasharray', h => {
+      const target = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5;';
+      return { html: h.replace(target, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2% 5%;'), matched: h.includes(target) };
+    }, 'unverified-contract', 1],
+
+    // (j4d) Zero stroke-opacity on unverified dotted line -> unverified-contract
+    ['unverified-line-stroke-opacity-0', h => {
+      const target = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5; stroke-width: 1.5; animation: none; }';
+      return { html: h.replace(target, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5; stroke-width: 1.5; stroke-opacity: 0; animation: none; }'), matched: h.includes(target) };
+    }, 'unverified-contract', 1],
+
+    // (j5) Paint open marker interior black (violating open arrowhead contract) -> animation-parity
+    ['open-marker-filled-black', h => {
+      const target = 'fill="none" class="marker-open-purple"';
+      return { html: h.replace(target, 'fill="rgb(0, 0, 0)" class="marker-open-purple"'), matched: h.includes(target) };
+    }, 'animation-parity', 1],
+
+    // (k1) Delete both trigger and #diagram-source-index article for part:gate -> completeness
+    ['delete-trigger-and-article', h => {
+      const trRe = /(<g class="node part-node[^"]*" )data-item-id="part:gate" /g;
+      const artRe = /<article class="idx-item" data-item-id="part:gate"[\s\S]*?<\/article>/;
+      const next = h.replace(trRe, '$1').replace(artRe, '');
+      return { html: next, matched: trRe.test(h) && artRe.test(h) };
+    }, 'completeness', 1],
+
+    // (k2) Duplicate an article in #diagram-source-index -> completeness
+    ['duplicate-index-article', h => {
+      const artRe = /(<article class="idx-item" data-item-id="part:ui"[\s\S]*?<\/article>)/;
+      return { html: h.replace(artRe, '$1\n$1'), matched: artRe.test(h) };
+    }, 'completeness', 1],
+
+    // (k3) Mutate index link href -> citation-parity
+    ['corrupt-index-link-href', h => {
+      const target = 'href="https://example.com/seq-spec"';
+      return { html: h.replace(target, 'href="https://example.com/CORRUPTED"'), matched: h.includes(target) };
+    }, 'citation-parity', 1],
+
+    // (k4) Mutate ONLY popover link href (index stays intact) -> citation-parity
+    ['corrupt-popover-link-only', h => {
+      const target = "a.setAttribute('href', srcLink.getAttribute('href') || '');";
+      return { html: h.replace(target, "a.setAttribute('href', 'https://example.com/POPOVER-ONLY-DRIFT');"), matched: h.includes(target) };
+    }, 'citation-parity', 1],
+
+    // (k5) Spoof #diagram-source-index verified item as unverified message without cites in v3-strict -> citation-parity
+    ['index-spoof-unverified', h => {
+      const artRe = /<article class="idx-item" data-item-id="part:gate" data-participant-id="gate" data-participant-kind="queue">([\s\S]*?)<div class="idx-cites">[\s\S]*?<\/div>\s*<\/article>/;
+      const metaRe = /<script id="sequence-meta" type="application\/json">([\s\S]*?)<\/script>/;
+      if (!artRe.test(h) || !metaRe.test(h)) return { html: h, matched: false };
+      let next = h.replace(artRe, '<article class="idx-item" data-item-id="part:gate" data-msg-id="m3" data-certainty="unverified">$1</article>');
+      next = next.replace(metaRe, (_, rawJson) => {
+        const m = JSON.parse(rawJson);
+        if (m.expectedLinks) m.expectedLinks['part:gate'] = [];
+        for (const p of m.panels ?? []) {
+          if (p.expectedLinks) p.expectedLinks['part:gate'] = [];
+        }
+        return `<script id="sequence-meta" type="application/json">${JSON.stringify(m)}</script>`;
+      });
+      return { html: next, matched: next !== h };
+    }, 'citation-parity', 1, seqStrictHtml],
+
+    // (l0) Short diagram falsely reporting height 3000 via postMessage -> embedded-rpr
+    ['host-spoof-tall-3000', h => {
+      const target = 'const h = measureNaturalHeight();';
+      return { html: h.replace(target, 'const h = 3000;'), matched: h.includes(target) };
+    }, 'embedded-rpr', 1],
+
+    // (l0b) Spacer-add postMessage receipt inflated by +300px over actual shell -> embedded-rpr
+    ['host-inflated-spacer-receipt', h => {
+      const target = 'h = Math.ceil(shell.getBoundingClientRect().height);';
+      return {
+        html: h.replace(target, 'h = Math.ceil(shell.getBoundingClientRect().height) + (shell.querySelector("div[style*=\\"2500px\\"]") ? 300 : 0);'),
+        matched: h.includes(target),
+      };
+    }, 'embedded-rpr', 1],
+
+    // (l0c) Short diagram forcing overflow-y: scroll leaving 15px scrollbar gutter -> embedded-rpr
+    ['host-forced-short-vscroll-gutter', h => {
+      const target = 'color-scheme: light dark;';
+      return { html: h.replace(target, 'color-scheme: light dark;\n      overflow-y: scroll;'), matched: h.includes(target) };
+    }, 'embedded-rpr', 1],
+
+    // (l0d) Force overflow-y: scroll ONLY after spacer removal -> embedded-rpr
+    ['post-restore-vscroll-gutter', h => {
+      const target = 'h = Math.ceil(shell.getBoundingClientRect().height);';
+      return {
+        html: h.replace(target, 'const sp = Boolean(shell.querySelector("div[style*=\\"2500px\\"]")); if (sp) window.__wasTallR = true; if (!sp && window.__wasTallR) root.style.overflowY = "scroll"; h = Math.ceil(shell.getBoundingClientRect().height);'),
+        matched: h.includes(target),
+      };
+    }, 'embedded-rpr', 1],
+
+    // (l1) Break trigFocus hover preemption protection -> popover-usability
+    ['break-trigfocus-preempt', h => {
+      const target = 'if (sm.mode === \'pinned\' || trigFocus || popFocusWithin) return;';
+      return { html: h.replaceAll(target, 'if (sm.mode === \'pinned\' || popFocusWithin) return;'), matched: h.includes(target) };
+    }, 'popover-usability', 1],
+
+    // (l2) Break Escape suppressedEl retention -> popover-usability
+    ['break-escape-suppression', h => {
+      const target = 'if (suppress && prev) sm.suppressedEl = prev;';
+      return { html: h.replace(target, 'if (false && prev) sm.suppressedEl = prev;'), matched: h.includes(target) };
+    }, 'popover-usability', 1],
+
+    // (l3) Break pinned retention (click renders preview instead of pinned) -> popover-usability
+    ['break-pinned-retention', h => {
+      const target = "populateAndShow(el, 'pinned');";
+      return {
+        html: h.replaceAll(target, "populateAndShow(el, 'preview');"),
+        matched: h.includes(target),
+      };
+    }, 'popover-usability', 1],
+
+    // (l4) Break closeTimer hover-into-popover recheck & pointerenter cancellation -> popover-usability
+    ['break-closetimer-hover', h => {
+      const target = "pop.addEventListener('pointerenter', () => {\n        popHover = true;\n        clearTimeout(sm.closeTimer);\n        sm.closeTimer = 0;\n      });";
+      const altTarget = target.replace(/\n/g, '\r\n');
+      const target2 = "const liveHovered = Boolean(sm.activeEl && (sm.activeEl.matches(':hover') || pop.matches(':hover')));";
+      const target3 = "if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered) {";
+      const matched = (h.includes(target) || h.includes(altTarget)) && h.includes(target2) && h.includes(target3);
+      const repEnter = "pop.addEventListener('pointerenter', () => { popHover = false; });";
+      const next = (h.includes(target) ? h.replace(target, repEnter) : h.replace(altTarget, repEnter))
+        .replace(target2, 'const liveHovered = false;')
+        .replace(target3, "if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused) {");
+      return { html: next, matched };
+    }, 'popover-usability', 1],
+  ];
+
+  const t14PopoverNegative = entry => entry[2] === 'popover-usability';
+  const t14Negatives = new Map();
+  let t14Specs;
+  let t14Positive;
+  let t14MutationResults;
+
+  // Keep the close-timer checks exclusive and reuse their fixtures for the remaining checks.
+  cases.add("T14/popover-window", async (_results, workRoot) => {
     // (a) + (b tabs) Full multi-view sequence positive check
     const seqPosSpecPath = join(workRoot, 'seq-pos-spec.json');
     const seqPosHtmlPath = join(workRoot, 'seq-pos.html');
     writeFileSync(seqPosSpecPath, JSON.stringify(makeSequenceSpec(), null, 2), 'utf8');
-    const rSeqRenderPos = runNode(cliScript, ['render', 'sequence', seqPosSpecPath, seqPosHtmlPath]);
+    const rSeqRenderPos = await runNodeAsync(cliScript, ['render', 'sequence', seqPosSpecPath, seqPosHtmlPath]);
     const rSeqCheckPos = rSeqRenderPos.status === 0 ? await verifySequenceDiagram(seqPosHtmlPath) : { status: 'FAIL', violations: [rSeqRenderPos.stderr] };
     const seqPosHtml = existsSync(seqPosHtmlPath) ? readFileSync(seqPosHtmlPath, 'utf8') : '';
 
-    // (b responsive) Responsive [0, 760] positive + no-JS @media cold check
+    // (b responsive) Responsive [0, 760] positive
     const seqRespSpecPath = join(workRoot, 'seq-resp-spec.json');
     const seqRespHtmlPath = join(workRoot, 'seq-resp.html');
     writeFileSync(seqRespSpecPath, JSON.stringify(makeSequenceSpec({ diagramId: 'seq-resp', layoutMode: 'responsive' }), null, 2), 'utf8');
-    const rSeqRenderResp = runNode(cliScript, ['render', 'sequence', seqRespSpecPath, seqRespHtmlPath]);
+    const rSeqRenderResp = await runNodeAsync(cliScript, ['render', 'sequence', seqRespSpecPath, seqRespHtmlPath]);
     const rSeqCheckResp = rSeqRenderResp.status === 0 ? await verifySequenceDiagram(seqRespHtmlPath) : { status: 'FAIL' };
-    const noJsRespOk = await evalInBrowser(seqRespHtmlPath, null, {
-      viewport: { width: 390, height: 844 },
-      beforeNavigate: async (session, sessionId) => {
-        await session.send('Emulation.setScriptExecutionDisabled', { value: true }, sessionId);
-      },
-      run: async (session, sessionId) => {
-        const at390 = await session.eval(`(() => [...document.querySelectorAll('.view-panel')].map(p => ({ id: p.dataset.viewPanel, vis: getComputedStyle(p).display !== 'none' })))()`, sessionId);
-        await session.send('Emulation.setDeviceMetricsOverride', { width: 920, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
-        const at920 = await session.eval(`(() => [...document.querySelectorAll('.view-panel')].map(p => ({ id: p.dataset.viewPanel, vis: getComputedStyle(p).display !== 'none' })))()`, sessionId);
-        return Boolean(
-          at390.find(x => x.id === 'compact')?.vis && !at390.find(x => x.id === 'main')?.vis
-          && !at920.find(x => x.id === 'compact')?.vis && at920.find(x => x.id === 'main')?.vis,
-        );
-      },
-    });
 
     // (c) v3-strict Git + archive subdirectory citations + static verified message + unverified interactive message w/o citations
     const seqStrictRoot = join(workRoot, 'seq-strict-report');
@@ -3037,7 +3409,7 @@ try {
     const seqStrictSpecPath = join(workRoot, 'seq-strict-spec.json');
     const seqStrictHtmlPath = join(seqStrictRoot, 'seq-strict.html');
     writeFileSync(seqStrictSpecPath, JSON.stringify(seqStrictSpec, null, 2), 'utf8');
-    const rSeqRenderStrict = runNode(cliScript, ['render', 'sequence', seqStrictSpecPath, seqStrictHtmlPath], { cwd: seqStrictRoot });
+    const rSeqRenderStrict = await runNodeAsync(cliScript, ['render', 'sequence', seqStrictSpecPath, seqStrictHtmlPath], { cwd: seqStrictRoot });
     const rSeqCheckStrict = rSeqRenderStrict.status === 0 ? await verifySequenceDiagram(seqStrictHtmlPath) : { status: 'FAIL' };
     const seqStrictHtml = existsSync(seqStrictHtmlPath) ? readFileSync(seqStrictHtmlPath, 'utf8') : '';
 
@@ -3072,8 +3444,37 @@ try {
     const seqWideSpecPath = join(workRoot, 'seq-wide-spec.json');
     const seqWideHtmlPath = join(workRoot, 'seq-wide.html');
     writeFileSync(seqWideSpecPath, JSON.stringify(makeSequenceSpec({ diagramId: 'seq-wide6', wide6: true }), null, 2), 'utf8');
-    const rSeqRenderWide = runNode(cliScript, ['render', 'sequence', seqWideSpecPath, seqWideHtmlPath]);
+    const rSeqRenderWide = await runNodeAsync(cliScript, ['render', 'sequence', seqWideSpecPath, seqWideHtmlPath]);
     const rSeqCheckWide = rSeqRenderWide.status === 0 ? await verifySequenceDiagram(seqWideHtmlPath) : { status: 'FAIL' };
+
+    t14Positive = { workRoot, seqPosHtml, seqPosHtmlPath, seqRespHtmlPath, seqWideHtmlPath,
+      rSeqRenderPos, rSeqCheckPos, rSeqRenderResp, rSeqCheckResp, rSeqRenderStrict,
+      rSeqCheckStrict, rSeqCheckTall, rSeqRenderWide, rSeqCheckWide };
+    t14Specs = makeSequenceNegativeSpecs(seqPosHtml, seqStrictHtml);
+    for (const [label, fn, expCheck, expExit, baseHtml, detailRe] of t14Specs.filter(t14PopoverNegative)) {
+      t14Negatives.set(label, await runSequenceNeg(workRoot, label, fn, expCheck, expExit, baseHtml ?? seqPosHtml, detailRe ?? null));
+    }
+  }, { serial: true, shardCost: 65 });
+
+  cases.add("T14/mutations", async (results) => {
+    const record = resultRecorder(results);
+    const { workRoot, seqPosHtml, seqPosHtmlPath, seqRespHtmlPath, seqWideHtmlPath } = t14Positive;
+    const noJsRespOk = await evalInBrowser(seqRespHtmlPath, null, {
+      viewport: { width: 390, height: 844 },
+      beforeNavigate: async (session, sessionId) => {
+        await session.send('Emulation.setScriptExecutionDisabled', { value: true }, sessionId);
+      },
+      run: async (session, sessionId) => {
+        const at390 = await session.eval(`(() => [...document.querySelectorAll('.view-panel')].map(p => ({ id: p.dataset.viewPanel, vis: getComputedStyle(p).display !== 'none' })))()`, sessionId);
+        await session.send('Emulation.setDeviceMetricsOverride', { width: 920, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+        const at920 = await session.eval(`(() => [...document.querySelectorAll('.view-panel')].map(p => ({ id: p.dataset.viewPanel, vis: getComputedStyle(p).display !== 'none' })))()`, sessionId);
+        return Boolean(
+          at390.find(x => x.id === 'compact')?.vis && !at390.find(x => x.id === 'main')?.vis
+          && !at920.find(x => x.id === 'compact')?.vis && at920.find(x => x.id === 'main')?.vis,
+        );
+      },
+    });
+
     const wideScrollRange = await evalInBrowser(seqWideHtmlPath, `(() => {
       const st = document.querySelector('.view-panel.is-active .svg-stage');
       return st ? st.scrollWidth - st.clientWidth : 0;
@@ -3082,7 +3483,7 @@ try {
     // (f) Render rejections (invalid JSON -> exit 2, semantic/geometry specs -> exit 1)
     const badJsonPath = join(workRoot, 'seq-bad-json.json');
     writeFileSync(badJsonPath, '{ not valid json', 'utf8');
-    const badJsonRes = runNode(cliScript, ['render', 'sequence', badJsonPath, join(workRoot, 'bad.html')]);
+    const badJsonRes = await runNodeAsync(cliScript, ['render', 'sequence', badJsonPath, join(workRoot, 'bad.html')]);
 
     const rejectCases = [
       ['unverified-create', s => { s.views[0].messages.find(m => m.id === 'm6').certainty = 'unverified'; }],
@@ -3149,322 +3550,25 @@ try {
       const specObj = maybeNew ?? sp;
       const p = join(workRoot, `seq-rej-${label}.json`);
       writeFileSync(p, JSON.stringify(specObj, null, 2), 'utf8');
-      const r = runNode(cliScript, ['render', 'sequence', p, join(workRoot, `seq-rej-${label}.html`)]);
+      const r = await runNodeAsync(cliScript, ['render', 'sequence', p, join(workRoot, `seq-rej-${label}.html`)]);
       seqRejectResults.push({ label, status: r.status, ok: r.status === 1 });
     }
 
-    // Verified-mutation negative suite (f-unverified, g..l)
-    const runSequenceNeg = async (label, mutateFn, expectedCheck, expectedExit = 1, baseHtml = seqPosHtml, detailRe = null) => {
-      const mutated = mutateFn(baseHtml);
-      const htmlText = typeof mutated === 'string' ? mutated : mutated.html;
-      const matched = typeof mutated === 'string' ? htmlText !== baseHtml : Boolean(mutated.matched && htmlText !== baseHtml);
-      const p = join(workRoot, `seq-neg-${label}.html`);
-      writeFileSync(p, htmlText, 'utf8');
-      const r = runNode(cliScript, ['check', 'sequence', p]);
-      const matchingViolations = expectedCheck === null
-        ? []
-        : (r.json?.violations ?? []).filter(v => v.check === expectedCheck);
-      const hasCheck = expectedCheck === null
-        ? true
-        : (detailRe
-          ? matchingViolations.some(v => detailRe.test(v.detail || ''))
-          : matchingViolations.length > 0);
-      const statusOk = r.status === expectedExit && (expectedExit !== 2 || r.json?.status === 'UNVERIFIED');
-      return { label, matched, status: r.status, verdict: r.json?.status, hasCheck, ok: matched && statusOk && hasCheck };
-    };
-
-    const seqNegSpecs = [
-      // (f-unv) Missing #sequence-meta & missing data-geometry-contract -> UNVERIFIED exit 2
-      ['missing-meta-unverified', h => h.replace(/<script id="sequence-meta"[^>]*>[\s\S]*?<\/script>/, ''), null, 2],
-      ['missing-contract-unverified', h => h.replace('data-geometry-contract="1"', ''), null, 2],
-
-      // (g) Shift message cushion over middle lifeline, guard pill over activation bar & guard pill onto m3 arrowTip -> label-and-guard-clearance
-      ['label-hit-lifeline', h => {
-        const re = /(<g class="msg-label-group[^>]*data-msg-id="m3"[\s\S]*?<rect class="msg-hit-cushion" x=")(\d+(?:\.\d+)?)"/;
-        const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) - 180}"`);
-        return { html: next, matched: re.test(h) };
-      }, 'label-and-guard-clearance', 1],
-      ['guard-hit-activation', h => {
-        const re = /(<g class="frag-guard-group" data-frag-id="frag-branch" data-operand-idx="0"[\s\S]*?<rect class="frag-guard-pill" x=")(\d+(?:\.\d+)?)"/;
-        const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) - 200}"`);
-        return { html: next, matched: re.test(h) };
-      }, 'label-and-guard-clearance', 1],
-      ['guard-hit-arrow-tip', h => {
-        const m3Path = /<g class="msg-group[^>]*data-msg-id="m3"[\s\S]*?<path[^>]*d="M (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) L (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)"/.exec(h);
-        const grdRe = /(<g class="frag-guard-group" data-frag-id="frag-branch" data-operand-idx="0">[\s\S]*?<rect class="frag-guard-pill" x=")(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)" width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)"([^>]*\/>\s*<text class="frag-guard-txt" x=")(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)"/;
-        if (!m3Path || !grdRe.test(h)) return { html: h, matched: false };
-        const tipX = Number(m3Path[3]);
-        const tipY = Number(m3Path[4]);
-        const next = h.replace(grdRe, (_, pre, _ox, _oy, w, ht, mid, _tx, _ty) => {
-          const nx = Math.round(tipX - Number(w) / 2);
-          const ny = Math.round(tipY - Number(ht) / 2);
-          return `${pre}${nx}" y="${ny}" width="${w}" height="${ht}"${mid}${nx + 8}" y="${ny + 13}"`;
-        });
-        return { html: next, matched: next !== h };
-      }, 'label-and-guard-clearance', 1, seqPosHtml, /arrowTip|arrowhead/],
-
-      // (h1) Message Y inverted backwards -> message-order-and-endpoint
-      ['msg-y-inverted', h => {
-        const re = /(<g class="msg-group[^>]*data-msg-id="m4"[\s\S]*?<path id="[^"]+" class="msg-line"[^>]*d=")M ([^"]+)"/;
-        const next = h.replace(re, '$1M 100 120 L 200 120"');
-        return { html: next, matched: re.test(h) };
-      }, 'message-order-and-endpoint', 1],
-
-      // (h2) Shift <marker refX> so arrowTip detaches from target edge -> message-order-and-endpoint
-      ['marker-refx-detached', h => {
-        const target = '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8"';
-        return { html: h.replace(target, '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="3.0"'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-
-      // (h3) Empty marker & degenerate single-point marker shape (no synthesized fake tip) -> message-order-and-endpoint
-      ['empty-marker-rejected', h => {
-        const target = '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/></marker>';
-        return { html: h.replace(target, '<marker id="arr-v0-solid-blue" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"></marker>'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-      ['degenerate-point-marker', h => {
-        const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
-        return { html: h.replace(target, '<path d="M 8.8 5" class="marker-solid-blue"/>'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-      ['multi-move-zero-len-marker', h => {
-        const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
-        return { html: h.replace(target, '<path d="M 1.2 1.4 M 8.8 5 M 1.2 8.6" class="marker-solid-blue"/>'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-      ['trailing-move-marker', h => {
-        const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
-        return { html: h.replace(target, '<path d="M 1.2 1.4 L 1.2 8.6 M 8.8 5" class="marker-solid-blue"/>'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-      ['invisible-opacity-marker', h => {
-        const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
-        return { html: h.replace(target, '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" opacity="0" class="marker-solid-blue"/>'), matched: h.includes(target) };
-      }, 'message-order-and-endpoint', 1],
-      ['solid-marker-fill-opacity-0', h => {
-        const target = '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" class="marker-solid-blue"/>';
-        return { html: h.replace(target, '<path d="M 1.2 1.4 L 8.8 5 L 1.2 8.6 z" fill-opacity="0" class="marker-solid-blue"/>'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-      ['open-marker-stroke-opacity-0', h => {
-        const target = 'fill="none" class="marker-open-purple"';
-        return { html: h.replace(target, 'fill="none" stroke-opacity="0" class="marker-open-purple"'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-      ['solid-marker-srgb-alpha-0', h => {
-        const target = '.marker-solid-blue { fill: var(--blue-accent); }';
-        return { html: h.replace(target, '.marker-solid-blue { fill: color(srgb 1 0 0 / 0); }'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-      ['open-marker-srgb-alpha-0', h => {
-        const target = '.marker-open-purple { stroke: var(--purple-accent); }';
-        return { html: h.replace(target, '.marker-open-purple { stroke: color(srgb 1 0 0 / 0); }'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-
-      // (h4) Move created participant DOM header so create arrow misses DOM header edge -> message-order-and-endpoint
-      ['create-dom-header-detached', h => {
-        const re = /(<g class="node part-node[^"]*" data-item-id="part:worker"[\s\S]*?<rect class="part-bg" x=")(\d+(?:\.\d+)?)"/;
-        const next = h.replace(re, (_, pre, x) => `${pre}${Number(x) + 40}"`);
-        return { html: next, matched: re.test(h) };
-      }, 'message-order-and-endpoint', 1],
-
-      // (i1) Shrink outer alt frag-box so nested loop fails 8u containment -> fragment-containment
-      ['shrink-outer-frag-box', h => {
-        const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<rect class="frag-box" x="[^"]+" y="[^"]+" width="[^"]+" height=")(\d+(?:\.\d+)?)"/;
-        const next = h.replace(re, (_, pre, ht) => `${pre}${Math.max(40, Number(ht) - 24)}"`);
-        return { html: next, matched: re.test(h) };
-      }, 'fragment-containment', 1],
-
-      // (i2) Move alt operand divider directly inside child fragment bounds -> fragment-containment
-      ['divider-crosses-child-frag', h => {
-        const loopM = /<g class="fragment-group" data-frag-id="frag-exec-loop"[\s\S]*?<rect class="frag-box" x="[^"]+" y="(\d+(?:\.\d+)?)"/.exec(h);
-        const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<line class="frag-divider" data-operand-idx="1" x1="[^"]+" y1=")(\d+(?:\.\d+)?)" x2="([^"]+)" y2="(\d+(?:\.\d+)?)"/;
-        if (!loopM || !re.test(h)) return { html: h, matched: false };
-        const badY = Number(loopM[1]) + 25;
-        const next = h.replace(re, (_, pre, _y1, x2) => `${pre}${badY}" x2="${x2}" y2="${badY}"`);
-        return { html: next, matched: next !== h };
-      }, 'fragment-containment', 1],
-
-      // (i3) Move alt operand divider onto non-nested member message m6 path -> fragment-containment
-      ['divider-hit-member-msg', h => {
-        const m6M = /<g class="msg-group[^>]*data-msg-id="m6"[\s\S]*?<path[^>]*d="M \d+(?:\.\d+)? (\d+(?:\.\d+)?) L/.exec(h);
-        const re = /(<g class="fragment-group" data-frag-id="frag-branch"[\s\S]*?<line class="frag-divider" data-operand-idx="1" x1="[^"]+" y1=")(\d+(?:\.\d+)?)" x2="([^"]+)" y2="(\d+(?:\.\d+)?)"/;
-        if (!m6M || !re.test(h)) return { html: h, matched: false };
-        const m6Y = Number(m6M[1]);
-        const next = h.replace(re, (_, pre, _y1, x2) => `${pre}${m6Y}" x2="${x2}" y2="${m6Y}"`);
-        return { html: next, matched: next !== h };
-      }, 'fragment-containment', 1, seqPosHtml, /collides with message "m6"/],
-
-      // (j1) Inject arrow + animateMotion onto unverified message -> unverified-contract
-      ['unverified-with-arrow', h => {
-        const target = '<g class="msg-group msg-unverified"';
-        const sub = '<g class="msg-group msg-unverified"';
-        const re = /(<g class="msg-group msg-unverified"[\s\S]*?<path id="([^"]+)" class="msg-line" data-path-id="[^"]+" d="[^"]+")\/>/;
-        const next = h.replace(re, '$1 marker-end="url(#arr-v0-open-amber)"/><circle class="msg-particle" r="2.8"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#$2"/></animateMotion></circle>');
-        return { html: next, matched: h.includes(target) && re.test(h) };
-      }, 'unverified-contract', 1],
-
-      // (j2) Freeze @keyframes seqFlow while keeping particles moving -> animation-parity
-      ['freeze-seqflow-dash', h => {
-        const target = '@keyframes seqFlow {\n      from { stroke-dashoffset: 20; }\n      to { stroke-dashoffset: 0; }\n    }';
-        const altTarget = target.replace(/\n/g, '\r\n');
-        const matched = h.includes(target) || h.includes(altTarget);
-        const rep = '@keyframes seqFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 20; } }';
-        return { html: h.includes(target) ? h.replace(target, rep) : h.replace(altTarget, rep), matched };
-      }, 'animation-parity', 1],
-
-      // (j3) Strip particle from a verified message -> animation-parity
-      ['strip-verified-particle', h => {
-        const re = /(<g class="msg-group msg-sync tone-blue" data-path-id="sp-v0-m0"[\s\S]*?)<circle class="msg-particle"[\s\S]*?<\/circle>/;
-        return { html: h.replace(re, '$1'), matched: re.test(h) };
-      }, 'animation-parity', 1],
-
-      // (j4) Flatten dashed async line into solid stroke-dasharray: none -> animation-parity
-      ['async-solid-dasharray', h => {
-        const target = '.msg-async .msg-line { stroke-dasharray: 6 4;';
-        return { html: h.replace(target, '.msg-async .msg-line { stroke-dasharray: none;'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-
-      // (j4b) Swap dotted (2 5) and dashed (6 4 / 5 3) patterns -> animation-parity
-      ['dashed-dotted-swapped', h => {
-        const t1 = '.msg-async .msg-line { stroke-dasharray: 6 4;';
-        const t2 = '.msg-reply .msg-line { stroke-dasharray: 5 3;';
-        const t3 = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5;';
-        const matched = h.includes(t1) && h.includes(t2) && h.includes(t3);
-        const next = h
-          .replace(t1, '.msg-async .msg-line { stroke-dasharray: 2 5;')
-          .replace(t2, '.msg-reply .msg-line { stroke-dasharray: 2 5;')
-          .replace(t3, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 6 4;');
-        return { html: next, matched };
-      }, 'animation-parity', 1],
-
-      // (j4c) Percentage units in unverified stroke-dasharray -> unverified-contract
-      ['unverified-percent-dasharray', h => {
-        const target = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5;';
-        return { html: h.replace(target, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2% 5%;'), matched: h.includes(target) };
-      }, 'unverified-contract', 1],
-
-      // (j4d) Zero stroke-opacity on unverified dotted line -> unverified-contract
-      ['unverified-line-stroke-opacity-0', h => {
-        const target = '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5; stroke-width: 1.5; animation: none; }';
-        return { html: h.replace(target, '.msg-unverified .msg-line { stroke: var(--unverified-stroke); stroke-dasharray: 2 5; stroke-width: 1.5; stroke-opacity: 0; animation: none; }'), matched: h.includes(target) };
-      }, 'unverified-contract', 1],
-
-      // (j5) Paint open marker interior black (violating open arrowhead contract) -> animation-parity
-      ['open-marker-filled-black', h => {
-        const target = 'fill="none" class="marker-open-purple"';
-        return { html: h.replace(target, 'fill="rgb(0, 0, 0)" class="marker-open-purple"'), matched: h.includes(target) };
-      }, 'animation-parity', 1],
-
-      // (k1) Delete both trigger and #diagram-source-index article for part:gate -> completeness
-      ['delete-trigger-and-article', h => {
-        const trRe = /(<g class="node part-node[^"]*" )data-item-id="part:gate" /g;
-        const artRe = /<article class="idx-item" data-item-id="part:gate"[\s\S]*?<\/article>/;
-        const next = h.replace(trRe, '$1').replace(artRe, '');
-        return { html: next, matched: trRe.test(h) && artRe.test(h) };
-      }, 'completeness', 1],
-
-      // (k2) Duplicate an article in #diagram-source-index -> completeness
-      ['duplicate-index-article', h => {
-        const artRe = /(<article class="idx-item" data-item-id="part:ui"[\s\S]*?<\/article>)/;
-        return { html: h.replace(artRe, '$1\n$1'), matched: artRe.test(h) };
-      }, 'completeness', 1],
-
-      // (k3) Mutate index link href -> citation-parity
-      ['corrupt-index-link-href', h => {
-        const target = 'href="https://example.com/seq-spec"';
-        return { html: h.replace(target, 'href="https://example.com/CORRUPTED"'), matched: h.includes(target) };
-      }, 'citation-parity', 1],
-
-      // (k4) Mutate ONLY popover link href (index stays intact) -> citation-parity
-      ['corrupt-popover-link-only', h => {
-        const target = "a.setAttribute('href', srcLink.getAttribute('href') || '');";
-        return { html: h.replace(target, "a.setAttribute('href', 'https://example.com/POPOVER-ONLY-DRIFT');"), matched: h.includes(target) };
-      }, 'citation-parity', 1],
-
-      // (k5) Spoof #diagram-source-index verified item as unverified message without cites in v3-strict -> citation-parity
-      ['index-spoof-unverified', h => {
-        const artRe = /<article class="idx-item" data-item-id="part:gate" data-participant-id="gate" data-participant-kind="queue">([\s\S]*?)<div class="idx-cites">[\s\S]*?<\/div>\s*<\/article>/;
-        const metaRe = /<script id="sequence-meta" type="application\/json">([\s\S]*?)<\/script>/;
-        if (!artRe.test(h) || !metaRe.test(h)) return { html: h, matched: false };
-        let next = h.replace(artRe, '<article class="idx-item" data-item-id="part:gate" data-msg-id="m3" data-certainty="unverified">$1</article>');
-        next = next.replace(metaRe, (_, rawJson) => {
-          const m = JSON.parse(rawJson);
-          if (m.expectedLinks) m.expectedLinks['part:gate'] = [];
-          for (const p of m.panels ?? []) {
-            if (p.expectedLinks) p.expectedLinks['part:gate'] = [];
-          }
-          return `<script id="sequence-meta" type="application/json">${JSON.stringify(m)}</script>`;
-        });
-        return { html: next, matched: next !== h };
-      }, 'citation-parity', 1, seqStrictHtml],
-
-      // (l0) Short diagram falsely reporting height 3000 via postMessage -> embedded-rpr
-      ['host-spoof-tall-3000', h => {
-        const target = 'const h = measureNaturalHeight();';
-        return { html: h.replace(target, 'const h = 3000;'), matched: h.includes(target) };
-      }, 'embedded-rpr', 1],
-
-      // (l0b) Spacer-add postMessage receipt inflated by +300px over actual shell -> embedded-rpr
-      ['host-inflated-spacer-receipt', h => {
-        const target = 'h = Math.ceil(shell.getBoundingClientRect().height);';
-        return {
-          html: h.replace(target, 'h = Math.ceil(shell.getBoundingClientRect().height) + (shell.querySelector("div[style*=\\"2500px\\"]") ? 300 : 0);'),
-          matched: h.includes(target),
-        };
-      }, 'embedded-rpr', 1],
-
-      // (l0c) Short diagram forcing overflow-y: scroll leaving 15px scrollbar gutter -> embedded-rpr
-      ['host-forced-short-vscroll-gutter', h => {
-        const target = 'color-scheme: light dark;';
-        return { html: h.replace(target, 'color-scheme: light dark;\n      overflow-y: scroll;'), matched: h.includes(target) };
-      }, 'embedded-rpr', 1],
-
-      // (l0d) Force overflow-y: scroll ONLY after spacer removal -> embedded-rpr
-      ['post-restore-vscroll-gutter', h => {
-        const target = 'h = Math.ceil(shell.getBoundingClientRect().height);';
-        return {
-          html: h.replace(target, 'const sp = Boolean(shell.querySelector("div[style*=\\"2500px\\"]")); if (sp) window.__wasTallR = true; if (!sp && window.__wasTallR) root.style.overflowY = "scroll"; h = Math.ceil(shell.getBoundingClientRect().height);'),
-          matched: h.includes(target),
-        };
-      }, 'embedded-rpr', 1],
-
-      // (l1) Break trigFocus hover preemption protection -> popover-usability
-      ['break-trigfocus-preempt', h => {
-        const target = 'if (sm.mode === \'pinned\' || trigFocus || popFocusWithin) return;';
-        return { html: h.replaceAll(target, 'if (sm.mode === \'pinned\' || popFocusWithin) return;'), matched: h.includes(target) };
-      }, 'popover-usability', 1],
-
-      // (l2) Break Escape suppressedEl retention -> popover-usability
-      ['break-escape-suppression', h => {
-        const target = 'if (suppress && prev) sm.suppressedEl = prev;';
-        return { html: h.replace(target, 'if (false && prev) sm.suppressedEl = prev;'), matched: h.includes(target) };
-      }, 'popover-usability', 1],
-
-      // (l3) Break pinned retention (click renders preview instead of pinned) -> popover-usability
-      ['break-pinned-retention', h => {
-        const target = "populateAndShow(el, 'pinned');";
-        return {
-          html: h.replaceAll(target, "populateAndShow(el, 'preview');"),
-          matched: h.includes(target),
-        };
-      }, 'popover-usability', 1],
-
-      // (l4) Break closeTimer hover-into-popover recheck & pointerenter cancellation -> popover-usability
-      ['break-closetimer-hover', h => {
-        const target = "pop.addEventListener('pointerenter', () => {\n        popHover = true;\n        clearTimeout(sm.closeTimer);\n        sm.closeTimer = 0;\n      });";
-        const altTarget = target.replace(/\n/g, '\r\n');
-        const target2 = "const liveHovered = Boolean(sm.activeEl && (sm.activeEl.matches(':hover') || pop.matches(':hover')));";
-        const target3 = "if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused && !liveHovered) {";
-        const matched = (h.includes(target) || h.includes(altTarget)) && h.includes(target2) && h.includes(target3);
-        const repEnter = "pop.addEventListener('pointerenter', () => { popHover = false; });";
-        const next = (h.includes(target) ? h.replace(target, repEnter) : h.replace(altTarget, repEnter))
-          .replace(target2, 'const liveHovered = false;')
-          .replace(target3, "if (sm.mode === 'preview' && !trigHover && !trigFocus && !popHover && !popFocusWithin && !liveFocused) {");
-        return { html: next, matched };
-      }, 'popover-usability', 1],
-    ];
-
-    const seqNegs = [];
-    for (const [label, fn, expCheck, expExit, baseHtml, detailRe] of seqNegSpecs) {
-      seqNegs.push(await runSequenceNeg(label, fn, expCheck, expExit, baseHtml ?? seqPosHtml, detailRe ?? null));
+    for (const [label, fn, expCheck, expExit, baseHtml, detailRe] of t14Specs.filter(entry => !t14PopoverNegative(entry))) {
+      t14Negatives.set(label, await runSequenceNeg(workRoot, label, fn, expCheck, expExit, baseHtml ?? seqPosHtml, detailRe ?? null));
     }
 
-    const seqReducedProbe = await recordReducedMotion('sequence', seqPosHtmlPath);
-    await recordEmbeddedDrawers('sequence', seqPosHtmlPath);
+    const seqReducedProbe = await recordReducedMotion('sequence', seqPosHtmlPath, record);
+    await recordEmbeddedDrawers('sequence', seqPosHtmlPath, workRoot, record);
+    t14MutationResults = { noJsRespOk, wideScrollRange, badJsonRes, seqRejectResults, seqReducedProbe };
+  }, { after: ['T14/popover-window'], cost: 340 });
+
+  cases.add("T14", async (results) => {
+    const record = resultRecorder(results);
+    const { rSeqRenderPos, rSeqCheckPos, rSeqRenderResp, rSeqCheckResp, rSeqRenderStrict,
+      rSeqCheckStrict, rSeqCheckTall, rSeqRenderWide, rSeqCheckWide } = t14Positive;
+    const { noJsRespOk, wideScrollRange, badJsonRes, seqRejectResults, seqReducedProbe } = t14MutationResults;
+    const seqNegs = t14Specs.map(([label]) => t14Negatives.get(label));
     const seqReducedOk = seqReducedProbe.passed;
 
     const t14Passed = rSeqRenderPos.status === 0
@@ -3505,10 +3609,28 @@ try {
         wideViolations: rSeqCheckWide.violations,
       },
     );
-  }
+  }, { after: ['T14/popover-window', 'T14/mutations'] });
 
   // === T15: Scenario Diagram End-to-End Positive & Verified-Mutation Negative Matrix ===
-  {
+  let rLcDocPass = false;
+  let rLcDocCheck;
+  cases.add("T15/lifecycle-doc", async (_results, workRoot) => {
+    // P4b: Verify references/lifecycle.md skeleton renders & checks PASS (guards doc observation badge width)
+    const lcDocMd = readFileSync(resolve(skillRoot, 'references', 'lifecycle.md'), 'utf8');
+    const lcDocMatch = lcDocMd.match(/## 3\.[^\r\n]*[\r\n]+```json[\r\n]+([\s\S]*?)[\r\n]+```/);
+    if (lcDocMatch) {
+      const lcDocSpecPath = join(workRoot, 'lc-doc-skel.json');
+      const lcDocHtmlPath = join(workRoot, 'lc-doc-skel.html');
+      writeFileSync(lcDocSpecPath, lcDocMatch[1], 'utf8');
+      const rLcDocRender = await runNodeAsync(cliScript, ['render', 'lifecycle', lcDocSpecPath, lcDocHtmlPath]);
+      if (rLcDocRender.status === 0) {
+        rLcDocCheck = await verifyLifecycleDiagram(lcDocHtmlPath);
+        rLcDocPass = rLcDocCheck.status === 'PASS';
+      }
+    }
+  }, { serial: true });
+  cases.add("T15", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const cGit1 = { source: GIT_SOURCE, path: 'src/orchestrator/dispatch.ts', start: 12, end: 48 };
     const cGit2 = { source: GIT_SOURCE, path: 'src/orchestrator/worker.ts', start: 20, end: 64 };
     const cGit3 = { source: GIT_SOURCE, path: 'src/orchestrator/aggregate.ts', start: 5, end: 36 };
@@ -3626,9 +3748,9 @@ try {
     const p1SpecPath = join(workRoot, 'scen-p1.spec.json');
     const p1HtmlPath = join(workRoot, 'scen-p1.html');
     writeFileSync(p1SpecPath, JSON.stringify(p1Spec, null, 2), 'utf8');
-    const rScenRenderP1 = runNode(cliScript, ['render', 'scenario', p1SpecPath, p1HtmlPath]);
-    await recordReducedMotion('scenario', p1HtmlPath);
-    await recordEmbeddedDrawers('scenario', p1HtmlPath);
+    const rScenRenderP1 = await runNodeAsync(cliScript, ['render', 'scenario', p1SpecPath, p1HtmlPath]);
+    await recordReducedMotion('scenario', p1HtmlPath, record);
+    await recordEmbeddedDrawers('scenario', p1HtmlPath, workRoot, record);
     const rScenCheckP1 = rScenRenderP1.status === 0 ? await verifyScenarioDiagram(p1HtmlPath) : { status: 'FAIL' };
     const p1HtmlText = existsSync(p1HtmlPath) ? readFileSync(p1HtmlPath, 'utf8') : '';
 
@@ -3706,7 +3828,7 @@ try {
     const p2SpecPath = join(workRoot, 'scen-p2.spec.json');
     const p2HtmlPath = join(p2ArchiveRoot, 'scen-p2.html');
     writeFileSync(p2SpecPath, JSON.stringify(p2Spec, null, 2), 'utf8');
-    const rScenRenderP2 = runNode(cliScript, ['render', 'scenario', p2SpecPath, p2HtmlPath], { cwd: p2ArchiveRoot });
+    const rScenRenderP2 = await runNodeAsync(cliScript, ['render', 'scenario', p2SpecPath, p2HtmlPath], { cwd: p2ArchiveRoot });
     const rScenCheckP2 = rScenRenderP2.status === 0 ? await verifyScenarioDiagram(p2HtmlPath) : { status: 'FAIL' };
 
     // P3: 2-step zero-hop-first-step fixture + two cards with same-named `history` tracks (r1 conditions 1 & 5)
@@ -3749,7 +3871,7 @@ try {
     const p3SpecPath = join(workRoot, 'scen-p3.spec.json');
     const p3HtmlPath = join(workRoot, 'scen-p3.html');
     writeFileSync(p3SpecPath, JSON.stringify(p3Spec, null, 2), 'utf8');
-    const rScenRenderP3 = runNode(cliScript, ['render', 'scenario', p3SpecPath, p3HtmlPath]);
+    const rScenRenderP3 = await runNodeAsync(cliScript, ['render', 'scenario', p3SpecPath, p3HtmlPath]);
     const rScenCheckP3 = rScenRenderP3.status === 0 ? await verifyScenarioDiagram(p3HtmlPath) : { status: 'FAIL' };
 
     // P4: Extract minimal skeleton directly from references/scenario.md -> render -> check PASS
@@ -3760,22 +3882,9 @@ try {
       const docSpecPath = join(workRoot, 'scen-doc-skel.json');
       const docHtmlPath = join(workRoot, 'scen-doc-skel.html');
       writeFileSync(docSpecPath, scenDocMatch[1], 'utf8');
-      const rDocRender = runNode(cliScript, ['render', 'scenario', docSpecPath, docHtmlPath]);
+      const rDocRender = await runNodeAsync(cliScript, ['render', 'scenario', docSpecPath, docHtmlPath]);
       const rDocCheck = rDocRender.status === 0 ? await verifyScenarioDiagram(docHtmlPath) : { status: 'FAIL' };
       rScenDocPass = rDocRender.status === 0 && rDocCheck.status === 'PASS';
-    }
-
-    // P4b: Verify references/lifecycle.md skeleton renders & checks PASS (guards doc observation badge width)
-    const lcDocMd = readFileSync(resolve(skillRoot, 'references', 'lifecycle.md'), 'utf8');
-    const lcDocMatch = lcDocMd.match(/## 3\.[^\r\n]*[\r\n]+```json[\r\n]+([\s\S]*?)[\r\n]+```/);
-    let rLcDocPass = false;
-    if (lcDocMatch) {
-      const lcDocSpecPath = join(workRoot, 'lc-doc-skel.json');
-      const lcDocHtmlPath = join(workRoot, 'lc-doc-skel.html');
-      writeFileSync(lcDocSpecPath, lcDocMatch[1], 'utf8');
-      const rLcDocRender = runNode(cliScript, ['render', 'lifecycle', lcDocSpecPath, lcDocHtmlPath]);
-      const rLcDocCheck = rLcDocRender.status === 0 ? await verifyLifecycleDiagram(lcDocHtmlPath) : { status: 'FAIL' };
-      rLcDocPass = rLcDocRender.status === 0 && rLcDocCheck.status === 'PASS';
     }
 
     // P5: 4-col dual-zone scenario with 0 cross-zone edges fits 1440px desktop embedded stage (<= 998px) without horizontal scroll & uses CJK sans for .mech-link-btn
@@ -3895,7 +4004,7 @@ try {
     const p5SpecPath = join(workRoot, 'scen-p5.spec.json');
     const p5HtmlPath = join(workRoot, 'scen-p5.html');
     writeFileSync(p5SpecPath, JSON.stringify(p5Spec, null, 2), 'utf8');
-    const rScenRenderP5 = runNode(cliScript, ['render', 'scenario', p5SpecPath, p5HtmlPath]);
+    const rScenRenderP5 = await runNodeAsync(cliScript, ['render', 'scenario', p5SpecPath, p5HtmlPath]);
     const rScenCheckP5 = rScenRenderP5.status === 0 ? await verifyScenarioDiagram(p5HtmlPath) : { status: 'FAIL' };
     const p5EmbedHostPath = join(workRoot, 'scen-p5-embed-host.html');
     writeFileSync(
@@ -3979,7 +4088,7 @@ try {
     const p5PillSpecPath = join(workRoot, 'scen-p5b-pill.spec.json');
     const p5PillHtmlPath = join(workRoot, 'scen-p5b-pill.html');
     writeFileSync(p5PillSpecPath, JSON.stringify(p5PillSpec, null, 2), 'utf8');
-    const rScenRenderP5b = runNode(cliScript, ['render', 'scenario', p5PillSpecPath, p5PillHtmlPath]);
+    const rScenRenderP5b = await runNodeAsync(cliScript, ['render', 'scenario', p5PillSpecPath, p5PillHtmlPath]);
     const rScenCheckP5b = rScenRenderP5b.status === 0 ? await verifyScenarioDiagram(p5PillHtmlPath) : { status: 'FAIL' };
 
     const p5CompactOk = Boolean(
@@ -3999,15 +4108,15 @@ try {
     // CLI bad JSON -> exit 2, single-step invalid spec -> exit 1, --out alias -> exit 2
     const scenBadJsonPath = join(workRoot, 'scen-bad.json');
     writeFileSync(scenBadJsonPath, '{ not valid json', 'utf8');
-    const scenBadJsonRes = runNode(cliScript, ['render', 'scenario', scenBadJsonPath, join(workRoot, 'scen-bad.html')]);
+    const scenBadJsonRes = await runNodeAsync(cliScript, ['render', 'scenario', scenBadJsonPath, join(workRoot, 'scen-bad.html')]);
 
     const scenSingleStepSpec = JSON.parse(JSON.stringify(p3Spec));
     scenSingleStepSpec.steps = [scenSingleStepSpec.steps[0]];
     const scenSinglePath = join(workRoot, 'scen-single.json');
     writeFileSync(scenSinglePath, JSON.stringify(scenSingleStepSpec), 'utf8');
-    const scenSingleRes = runNode(cliScript, ['render', 'scenario', scenSinglePath, join(workRoot, 'scen-single.html')]);
+    const scenSingleRes = await runNodeAsync(cliScript, ['render', 'scenario', scenSinglePath, join(workRoot, 'scen-single.html')]);
 
-    const scenOutAliasRes = runNode(cliScript, ['check', 'scenario', p1HtmlPath, '--out', p1HtmlPath]);
+    const scenOutAliasRes = await runNodeAsync(cliScript, ['check', 'scenario', p1HtmlPath, '--out', p1HtmlPath]);
 
     // Verified-mutation negative suite on P1 HTML (assert matched === true before asserting exact exitCode & violation.check)
     const runScenarioNeg = async (label, mutateFn, expectedCheck, expectedExit) => {
@@ -4225,17 +4334,19 @@ try {
         p5: { render: rScenRenderP5.status, layout: rScenRenderP5.json?.layoutMetrics, check: rScenCheckP5.status, probe: p5Probe, allMonoHaveCjkFallback, p5bRender: rScenRenderP5b.status, p5bCheck: rScenCheckP5b.status, p5bViolations: rScenCheckP5b.violations, violations: rScenCheckP5.violations },
         rScenDocPass,
         rLcDocPass,
+        rLcDocViolations: rLcDocCheck?.violations ?? [],
+        rLcDocStatus: rLcDocCheck?.status ?? 'FAIL',
         cliExits: { badJson: scenBadJsonRes.status, singleStep: scenSingleRes.status, outAlias: scenOutAliasRes.status },
         negs: scenNegs,
       },
     );
-  }
+  }, { after: ['T15/lifecycle-doc'], cost: 280, shardCost: 370 });
   // T16: Recreate both measured field overlaps in Chromium, and mutate other capsule predicates independently.
-  {
-    const fieldCases = [
-      { type: 'flow', render: renderFlowDiagram, zone: [580, 356, 248, 24], edge: [726.5, 349, 103, 22] },
-      { type: 'lifecycle', render: renderLifecycleDiagram, zone: [288, 194, 161, 24], edge: [357, 186, 90, 22] },
-    ];
+  const fieldCases = [
+    { type: 'flow', render: renderFlowDiagram, zone: [580, 356, 248, 24], edge: [726.5, 349, 103, 22] },
+    { type: 'lifecycle', render: renderLifecycleDiagram, zone: [288, 194, 161, 24], edge: [357, 186, 90, 22] },
+  ];
+  function makeFieldCases(fixture) {
     const rectTag = name => new RegExp('<rect class="' + name + '"[^>]*>');
     const textTag = name => new RegExp('<text class="' + name + '"[^>]*>');
     const replaceAttribute = (tag, key, value) => tag.replace(new RegExp(' ' + key + '="[^"]*"'), ' ' + key + '="' + value + '"');
@@ -4244,46 +4355,71 @@ try {
         .reduce((markup, [key, value]) => replaceAttribute(markup, key, value), tag))
       .replace(textTag('zone-label'), tag => replaceAttribute(replaceAttribute(tag, 'x', x + w / 2), 'y', y + 15.5));
 
+    const { type, render, zone, edge } = fixture;
+    const [ex, ey, ew, eh] = edge;
+    const y = ey + eh / 2;
+    const start = { id: 'start', title: 'Ready', x: 80, y: y - 44, w: 180, h: 88 };
+    const end = { id: 'end', title: 'Done', x: 900, y: y - 44, w: 180, h: 88 };
+    const handoff = { id: 'handoff', from: 'start', to: 'end', label: 'Dispatch', labelPos: [ex + ew / 2, y] };
+    const view = {
+      id: 'field', tabLabel: 'Field', width: 1120, height: 600,
+      zones: [{ x: 20, y: 40, w: 1060, h: 350, label: 'Intake' }, { x: 810, y: 470, w: 280, h: 90, label: 'Archive' }],
+      ...(type === 'flow'
+        ? { nodes: [start, end], edges: [{ ...handoff, points: [[260, y], [900, y]] }] }
+        : {
+          states: [
+            { ...start, role: 'initial', citations: [{ label: 'State definition', href: 'https://example.com/state' }] },
+            { ...end, role: 'terminal' },
+          ],
+          transitions: [{
+            ...handoff, points: [[260, y], [896, y]], trigger: 'dispatch',
+            citations: [{ label: 'Dispatch definition', href: 'https://example.com/dispatch' }],
+          }],
+        }),
+    };
+    const base = render({ diagramId: 'field-' + type, title: 'Zone header collision', views: [view] });
+    const field = base.replace(rectTag('edge-pill'), tag => replaceAttribute(replaceAttribute(tag, 'x', ex), 'width', ew));
+    const second = [...field.matchAll(/<rect class="zone-pill" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)][1];
+    const secondRect = second.slice(1).map(Number);
+    const movedClear = placeHeader(placeHeader(field, zone), [36, 28, zone[2], 24]);
+    const cases = [
+      ['field overlap', placeHeader(field, zone), 'zone-pill-overlaps-edge-pill', 'handoff'],
+      ['field title moved clear', movedClear, null],
+      ['two zone titles', placeHeader(field, secondRect), 'zone-pill-overlaps-zone-pill', 'zone-pill #2'],
+      ['node contour', placeHeader(field, [100, y - 20, 80, 24]), 'zone-pill-overlaps-node', 'start'],
+      ['canvas bounds', placeHeader(field, [1041, 50, 80, 24]), 'canvas-bounds', 'zone-pill'],
+      ['label overflow', field.replace(textTag('zone-label'), tag => replaceAttribute(tag, 'x', 290)), 'zone-label-overflow', 'Intake'],
+    ];
+
+    return { field, cases };
+  }
+
+  async function checkFieldCase(workRoot, type, i, html) {
+    const path = join(workRoot, 't16-' + type + '-' + i + '.html');
+    writeFileSync(path, html, 'utf8');
+    return runNodeAsync(cliScript, ['check', type, path]);
+  }
+
+  let lifecycleClear;
+  cases.add("T16/lifecycle-clear", async (_results, workRoot) => {
+    const fixture = fieldCases.find(({ type }) => type === 'lifecycle');
+    const variants = makeFieldCases(fixture);
+    const clearIndex = variants.cases.findIndex(([name]) => name === 'field title moved clear');
+    const [, html] = variants.cases[clearIndex];
+    const checked = await checkFieldCase(workRoot, fixture.type, clearIndex, html);
+    lifecycleClear = { ...variants, clearIndex, checked };
+  }, { serial: true });
+
+  cases.add("T16", async (results, workRoot) => {
+    const record = resultRecorder(results);
     for (const fixture of fieldCases) {
-      const { type, render, zone, edge } = fixture;
-      const [ex, ey, ew, eh] = edge;
-      const y = ey + eh / 2;
-      const start = { id: 'start', title: 'Ready', x: 80, y: y - 44, w: 180, h: 88 };
-      const end = { id: 'end', title: 'Done', x: 900, y: y - 44, w: 180, h: 88 };
-      const handoff = { id: 'handoff', from: 'start', to: 'end', label: 'Dispatch', labelPos: [ex + ew / 2, y] };
-      const view = {
-        id: 'field', tabLabel: 'Field', width: 1120, height: 600,
-        zones: [{ x: 20, y: 40, w: 1060, h: 350, label: 'Intake' }, { x: 810, y: 470, w: 280, h: 90, label: 'Archive' }],
-        ...(type === 'flow'
-          ? { nodes: [start, end], edges: [{ ...handoff, points: [[260, y], [900, y]] }] }
-          : {
-            states: [
-              { ...start, role: 'initial', citations: [{ label: 'State definition', href: 'https://example.com/state' }] },
-              { ...end, role: 'terminal' },
-            ],
-            transitions: [{
-              ...handoff, points: [[260, y], [896, y]], trigger: 'dispatch',
-              citations: [{ label: 'Dispatch definition', href: 'https://example.com/dispatch' }],
-            }],
-          }),
-      };
-      const base = render({ diagramId: 'field-' + type, title: 'Zone header collision', views: [view] });
-      const field = base.replace(rectTag('edge-pill'), tag => replaceAttribute(replaceAttribute(tag, 'x', ex), 'width', ew));
-      const second = [...field.matchAll(/<rect class="zone-pill" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)][1];
-      const secondRect = second.slice(1).map(Number);
-      const movedClear = placeHeader(placeHeader(field, zone), [36, 28, zone[2], 24]);
-      const cases = [
-        ['field overlap', placeHeader(field, zone), 'zone-pill-overlaps-edge-pill', 'handoff'],
-        ['field title moved clear', movedClear, null],
-        ['two zone titles', placeHeader(field, secondRect), 'zone-pill-overlaps-zone-pill', 'zone-pill #2'],
-        ['node contour', placeHeader(field, [100, y - 20, 80, 24]), 'zone-pill-overlaps-node', 'start'],
-        ['canvas bounds', placeHeader(field, [1041, 50, 80, 24]), 'canvas-bounds', 'zone-pill'],
-        ['label overflow', field.replace(textTag('zone-label'), tag => replaceAttribute(tag, 'x', 290)), 'zone-label-overflow', 'Intake'],
-      ];
+      const { type } = fixture;
+      const isolated = type === 'lifecycle' ? lifecycleClear : null;
+      const { field, cases } = isolated ?? makeFieldCases(fixture);
       for (const [i, [name, html, expected, diagnostic]] of cases.entries()) {
-        const path = join(workRoot, 't16-' + type + '-' + i + '.html');
-        writeFileSync(path, html, 'utf8');
-        const checked = runNode(cliScript, ['check', type, path]);
+        const checked = i === isolated?.clearIndex
+          ? isolated.checked
+          : await checkFieldCase(workRoot, type, i, html);
         const passed = html !== field && (expected
           ? checked.status === 1 && checked.json?.status === 'FAIL'
             && checked.json.violations.some(v => v.viewId === 'field' && v.check === expected && v.detail.includes(diagnostic))
@@ -4293,76 +4429,104 @@ try {
         });
       }
     }
-  }
+  }, { after: ['T16/lifecycle-clear'], cost: 105 });
 
   // T17: Readable widths agree at the renderer, active SVG and checker entrypoints.
-  {
-    const makeWidthView = (type, id, width, minColGap) => {
-      const base = { id, tabLabel: id };
-      if (type === 'sequence') {
-        return {
-          ...base, minColGap,
-          participants: [
-            { id: 'a', title: 'Client', kind: 'actor', summary: 'caller' },
-            { id: 'b', title: 'Server', kind: 'service', summary: 'callee' },
-          ],
-          messages: [{ id: 'send', from: 'a', to: 'b', kind: 'sync', label: 'deliver', summary: 'send' }],
-        };
-      }
-      const start = { id: 'a', title: 'Ready', x: 160, y: 155, w: 180, h: 88 };
-      const end = { id: 'b', title: 'Done', x: 630, y: 155, w: 180, h: 88 };
-      const main = { ...base, width, height: 500, zones: [{ x: 20, y: 40, w: 1060, h: 410, label: 'Intake' }] };
-      if (type === 'flow') {
-        return {
-          ...main, nodes: [start, end],
-          edges: [{ id: 'send', from: 'a', to: 'b', points: [[340, 199], [630, 199]], label: 'dispatch', labelPos: [480, 199] }],
-        };
-      }
+  const makeWidthView = (type, id, width, minColGap) => {
+    const base = { id, tabLabel: id };
+    if (type === 'sequence') {
       return {
-        ...main,
-        states: [
-          { ...start, role: 'initial', citations: [{ label: 'State definition', href: 'https://example.com/state' }] },
-          { ...end, role: 'terminal' },
+        ...base, minColGap,
+        participants: [
+          { id: 'a', title: 'Client', kind: 'actor', summary: 'caller' },
+          { id: 'b', title: 'Server', kind: 'service', summary: 'callee' },
         ],
-        transitions: [
-          { id: 'send', from: 'a', to: 'b', points: [[340, 199], [626, 199]] },
-          {
-            id: 'loop', from: 'a', to: 'a', guard: 'pending', selfLoop: { side: 'bottom', bulge: 40 },
-            citations: [{ label: 'Retry definition', href: 'https://example.com/retry' }],
-          },
-        ],
+        messages: [{ id: 'send', from: 'a', to: 'b', kind: 'sync', label: 'deliver', summary: 'send' }],
       };
+    }
+    const start = { id: 'a', title: 'Ready', x: 160, y: 155, w: 180, h: 88 };
+    const end = { id: 'b', title: 'Done', x: 630, y: 155, w: 180, h: 88 };
+    const main = { ...base, width, height: 500, zones: [{ x: 20, y: 40, w: 1060, h: 410, label: 'Intake' }] };
+    if (type === 'flow') {
+      return {
+        ...main, nodes: [start, end],
+        edges: [{ id: 'send', from: 'a', to: 'b', points: [[340, 199], [630, 199]], label: 'dispatch', labelPos: [480, 199] }],
+      };
+    }
+    return {
+      ...main,
+      states: [
+        { ...start, role: 'initial', citations: [{ label: 'State definition', href: 'https://example.com/state' }] },
+        { ...end, role: 'terminal' },
+      ],
+      transitions: [
+        { id: 'send', from: 'a', to: 'b', points: [[340, 199], [626, 199]] },
+        {
+          id: 'loop', from: 'a', to: 'a', guard: 'pending', selfLoop: { side: 'bottom', bulge: 40 },
+          citations: [{ label: 'Retry definition', href: 'https://example.com/retry' }],
+        },
+      ],
     };
+  };
+
+  function desktopWidthModes(type) {
+    const tabViews = [
+      makeWidthView(type, 'fit', 1407, 1159),
+      makeWidthView(type, 'one-over', 1408, 1160),
+      makeWidthView(type, 'wide', 1500, 1220),
+    ];
+    const responsiveViews = [
+      { ...makeWidthView(type, 'compact', 1420, 1184), minWidth: 0 },
+      { ...makeWidthView(type, 'desktop', 1408, 1160), minWidth: 1022 },
+      { ...makeWidthView(type, 'wider', 1500, 1220), minWidth: 1023 },
+    ];
+    return [['tabs', tabViews], ['responsive', responsiveViews]];
+  }
+
+  async function checkDesktopWidth(workRoot, type, mode, views) {
+    const diagramId = 'desktop-width-' + type + '-' + mode;
+    const specPath = join(workRoot, diagramId + '.json');
+    const htmlPath = join(workRoot, diagramId + '.html');
+    writeFileSync(specPath, JSON.stringify({ diagramId, title: 'Desktop width', layoutMode: mode, views }), 'utf8');
+    const rendered = await runNodeAsync(cliScript, ['render', type, specPath, htmlPath]);
+    const checked = rendered.status === 0 ? (await runNodeAsync(cliScript, ['check', type, htmlPath])) : null;
+    const fromDom = rendered.status === 0 ? await evalInBrowser(htmlPath, `[...document.querySelectorAll('svg.arch-svg')].map(svg => ({
+      viewId: svg.closest('.view-panel').dataset.viewPanel,
+      width: svg.viewBox.baseVal.width,
+      minReadableWidth: Number(svg.dataset.minReadableWidth),
+      cssWidth: svg.style.getPropertyValue('--svg-min-w').trim(),
+    }))`) : null;
+    return { htmlPath, rendered, checked, fromDom };
+  }
+
+  const lifecycleWidths = new Map();
+  cases.add("T17/lifecycle", async () => {
+    for (const [mode, views] of desktopWidthModes('lifecycle')) {
+      lifecycleWidths.set(mode, await checkDesktopWidth(workRoot, 'lifecycle', mode, views));
+    }
+  }, { serial: true });
+
+  const sequenceWidths = new Map();
+  cases.add("T17/sequence", async () => {
+    for (const [mode, views] of desktopWidthModes('sequence')) {
+      sequenceWidths.set(mode, await checkDesktopWidth(workRoot, 'sequence', mode, views));
+    }
+  }, { serial: true });
+
+  cases.add("T17", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const widthInfo = receipt => receipt?.advisories?.filter(a => a.check === 'desktop-embedded-width');
     const pickWidths = ({ viewId, width, minReadableWidth }) => ({ viewId, width, minReadableWidth });
     const typePaths = [];
     let sequenceResponsivePath;
     for (const type of ['flow', 'lifecycle', 'sequence']) {
-      const tabViews = [
-        makeWidthView(type, 'fit', 1407, 1159),
-        makeWidthView(type, 'one-over', 1408, 1160),
-        makeWidthView(type, 'wide', 1500, 1220),
-      ];
-      const responsiveViews = [
-        { ...makeWidthView(type, 'compact', 1420, 1184), minWidth: 0 },
-        { ...makeWidthView(type, 'desktop', 1408, 1160), minWidth: 1022 },
-        { ...makeWidthView(type, 'wider', 1500, 1220), minWidth: 1023 },
-      ];
-      for (const [mode, views] of [['tabs', tabViews], ['responsive', responsiveViews]]) {
-        const diagramId = 'desktop-width-' + type + '-' + mode;
-        const specPath = join(workRoot, diagramId + '.json');
-        const htmlPath = join(workRoot, diagramId + '.html');
-        writeFileSync(specPath, JSON.stringify({ diagramId, title: 'Desktop width', layoutMode: mode, views }), 'utf8');
-        const rendered = runNode(cliScript, ['render', type, specPath, htmlPath]);
-        const checked = rendered.status === 0 ? runNode(cliScript, ['check', type, htmlPath]) : null;
+      for (const [mode, views] of desktopWidthModes(type)) {
+        const isolatedWidths = type === 'lifecycle' ? lifecycleWidths : sequenceWidths;
+        const { htmlPath, rendered, checked, fromDom } = type === 'flow'
+          ? await checkDesktopWidth(workRoot, type, mode, views)
+          : isolatedWidths.get(mode);
         const fromRender = rendered.json?.layoutMetrics?.map(pickWidths);
         const fromCheck = (checked?.json?.views ?? checked?.json?.panels)?.map(view => pickWidths({ viewId: view.viewId, ...view.layoutMetrics }));
-        const fromDom = rendered.status === 0 ? await evalInBrowser(htmlPath, `[...document.querySelectorAll('svg.arch-svg')].map(svg => ({
-          viewId: svg.closest('.view-panel').dataset.viewPanel,
-          width: svg.viewBox.baseVal.width,
-          minReadableWidth: Number(svg.dataset.minReadableWidth),
-          cssWidth: svg.style.getPropertyValue('--svg-min-w').trim(),
-        }))`) : null;
         const normalizedLoop = type !== 'lifecycle' || (existsSync(htmlPath)
           && /class="edge-pill-text"[^>]*>\[pending\]<\/text>/.test(readFileSync(htmlPath, 'utf8')));
         const expectedInfo = mode === 'tabs' ? ['one-over', 'wide'] : ['desktop'];
@@ -4476,7 +4640,7 @@ try {
     const withoutHide = sequenceHtml.replace(hideMid, '$1');
     const noJsBadPath = join(workRoot, 't17-sequence-middle-hide-removed.html');
     writeFileSync(noJsBadPath, withoutHide, 'utf8');
-    const checkWithoutHide = runNode(cliScript, ['check', 'sequence', noJsBadPath]);
+    const checkWithoutHide = await runNodeAsync(cliScript, ['check', 'sequence', noJsBadPath]);
     const visibleWithNoJs = path => evalInBrowser(path, null, {
       ...hostOptions,
       beforeNavigate: (session, sid) => session.send('Emulation.setScriptExecutionDisabled', { value: true }, sid),
@@ -4490,7 +4654,7 @@ try {
         return observations;
       },
     });
-    const [visibleGood, visibleBad] = await Promise.all([visibleWithNoJs(sequenceResponsivePath), visibleWithNoJs(noJsBadPath)]);
+    const [visibleGood, visibleBad] = await mapSeries([sequenceResponsivePath, noJsBadPath], visibleWithNoJs);
     record('T17 sequence: no-JS 0/1022/1023px switch and middle hide-rule mutation', withoutHide !== sequenceHtml
       && withoutHide.includes('data-layout-min-width="1022"] { display: block; }')
       && withoutHide.includes('html[data-embedded="1"] .diagram-shell { padding-inline: 12px; }')
@@ -4503,16 +4667,17 @@ try {
     const extraVisiblePath = join(workRoot, 't17-sequence-extra-visible.html');
     writeFileSync(extraVisiblePath, sequenceHtml.replace('</style>',
       'html[data-js="1"] .view-panel[data-layout-min-width="1022"] { display: block; }</style>'), 'utf8');
-    const extraVisible = runNode(cliScript, ['check', 'sequence', extraVisiblePath]);
+    const extraVisible = await runNodeAsync(cliScript, ['check', 'sequence', extraVisiblePath]);
     record('T17 sequence: refuses to measure the wrong visible responsive panel', extraVisible.status === 1
       && extraVisible.json?.violations?.some(v => v.check === 'responsive-breakpoint-switch' && v.viewId === 'compact')
       && !extraVisible.json?.panels?.some(p => p.viewId === 'compact'), {
       exit: extraVisible.status, violations: extraVisible.json?.violations,
     });
-  }
+  }, { after: ['T17/lifecycle', 'T17/sequence'], cost: 70 });
 
   // T18: CWD is distinct from the output directory, including a real cross-volume Windows case.
-  {
+  cases.add("T18", async (results, workRoot) => {
+    const record = resultRecorder(results);
     const archiveRoot = join(workRoot, 't18-archive');
     const reportDir = join(workRoot, 't18-sequence-report');
     const sameVolumeCwd = join(workRoot, 't18-cwd');
@@ -4550,9 +4715,9 @@ try {
     for (const [i, [name, cwd]] of environments.entries()) {
       const cliOut = join(reportDir, 'cli-' + i + '.html');
       const directOut = join(reportDir, 'direct-' + i + '.html');
-      const cli = runNode(cliScript, ['render', 'sequence', specPath, cliOut], { cwd });
-      const directRun = runNode(direct, [specPath, directOut], { cwd });
-      const checked = cli.status === 0 ? runNode(cliScript, ['check', 'sequence', cliOut], { cwd }) : null;
+      const cli = await runNodeAsync(cliScript, ['render', 'sequence', specPath, cliOut], { cwd });
+      const directRun = await runNodeAsync(direct, [specPath, directOut], { cwd });
+      const checked = cli.status === 0 ? (await runNodeAsync(cliScript, ['check', 'sequence', cliOut], { cwd })) : null;
       record('T18 sequence archive from ' + name + ': CLI and direct renderer', cli.status === 0 && directRun.status === 0
         && checked?.status === 0
         && readFileSync(cliOut, 'utf8').includes(expectedHref) && readFileSync(directOut, 'utf8').includes(expectedHref)
@@ -4567,26 +4732,41 @@ try {
     writeFileSync(badSpecPath, JSON.stringify(makeSpec({ ...cite, reportDir: sameVolumeCwd })), 'utf8');
     const badCliOut = join(reportDir, 'mismatch-cli.html');
     const badDirectOut = join(reportDir, 'mismatch-direct.html');
-    const badCli = runNode(cliScript, ['render', 'sequence', badSpecPath, badCliOut]);
-    const badDirect = runNode(direct, [badSpecPath, badDirectOut]);
+    const badCli = await runNodeAsync(cliScript, ['render', 'sequence', badSpecPath, badCliOut]);
+    const badDirect = await runNodeAsync(direct, [badSpecPath, badDirectOut]);
     record('T18 sequence archive: explicit reportDir mismatch fails before HTML is written',
       [badCli, badDirect].every(r => r.status === 1 && /does not match final output directory/.test(r.stderr))
       && !existsSync(badCliOut) && !existsSync(badDirectOut), {
       exits: [badCli.status, badDirect.status], diagnostics: [badCli.stderr, badDirect.stderr],
       crossVolumeAvailable: Boolean(foreignCwd),
     });
-  }
+  }, { serial: true });
 
+  if (options.shardPlan) console.log(JSON.stringify(cases.planShards(options.shardPlan)));
+  else suiteReceipt = await cases.run(options);
+};
+
+try {
+  if (options.shardPlan) await runSuite(null);
+  else await withBrowser({ onClose: result => { hostLifecycle = result; } }, runSuite);
 } finally {
-  try { rmSync(workRoot, { recursive: true, force: true }); } catch {}
+  try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch {}
 }
 
+if (options.shardPlan) process.exit(0);
+const { results, schedule, subprocessTemp } = suiteReceipt;
 const passedCount = results.filter(r => r.passed).length;
-const allPassed = passedCount === results.length;
+const allPassed = !suiteReceipt.cancelled && passedCount === results.length;
 console.log(JSON.stringify({
   status: allPassed ? 'PASS' : 'FAIL',
   passed: passedCount,
   total: results.length,
   results,
+  geometryResults,
+  schedule,
+  geometrySchedule,
+  ...(options.shard && { shard: options.shard, browserVersion }),
+  subprocessTemp,
+  hostLifecycle,
 }, null, 2));
 process.exit(allPassed ? 0 : 1);

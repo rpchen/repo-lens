@@ -17,18 +17,18 @@ import {
 } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { createCaseRegistry, mapSeries, parseSuiteArgs, runProcessAsync, suiteConcurrency, systemTempDirectory } from './lib/regression-suite.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from './lib/is-main.mjs';
 import { buildV3Citation } from './lib/citation.mjs';
-import { evalInBrowser } from './lib/cdp-browser.mjs';
+import { evalInBrowser as originalEval, withBrowser } from './lib/cdp-browser.mjs';
 import { renderFlowDiagram } from './render-flow.mjs';
-import { verifyFlowGeometry } from './check-flow.mjs';
+import { verifyFlowGeometry as origVerifyFlowGeometry } from './check-flow.mjs';
 import { renderClassDiagram } from './render-class.mjs';
-import { verifyClassDiagramLayout } from './check-class.mjs';
+import { verifyClassDiagramLayout as origVerifyClassDiagramLayout } from './check-class.mjs';
 import { renderLifecycleDiagram } from './render-lifecycle.mjs';
-import { verifyLifecycleDiagram } from './check-lifecycle.mjs';
+import { verifyLifecycleDiagram as origVerifyLifecycleDiagram } from './check-lifecycle.mjs';
 import {
   checkSequenceLayoutGeometry,
   checkScenarioLayoutGeometry,
@@ -63,38 +63,12 @@ function listProfiles(dir) {
   return readdirSync(dir).filter(x => PROFILE_PREFIXES.some(p => x.startsWith(p)));
 }
 
-export async function runBounded(items, concurrency, fn) {
-  const out = new Array(items.length);
-  let nextIdx = 0;
-  let hasError = false;
-  let firstError;
-  async function worker() {
-    while (!hasError && nextIdx < items.length) {
-      const idx = nextIdx;
-      nextIdx += 1;
-      try {
-        out[idx] = await fn(items[idx], idx);
-      } catch (err) {
-        if (!hasError) {
-          hasError = true;
-          firstError = err;
-        }
-        break;
-      }
-    }
-  }
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
-  await Promise.allSettled(workers);
-  if (hasError) throw firstError;
-  return out;
-}
-
 function parseJsonSafe(str) {
   try { return JSON.parse(str); } catch { return null; }
 }
 
-function runNode(script, args = [], opts = {}) {
-  const res = spawnSync(process.execPath, [script, ...args], {
+async function runNodeAsync(script, args = [], opts = {}) {
+  const res = await runProcessAsync(process.execPath, [script, ...args], {
     encoding: 'utf8',
     maxBuffer: 20 * 1024 * 1024,
     ...opts,
@@ -107,9 +81,9 @@ function runNode(script, args = [], opts = {}) {
   };
 }
 
-export async function runGeometryRegressions() {
+export async function runGeometryRegressions({ host, concurrency = suiteConcurrency(process.env.LD_TEST_CONCURRENCY), shuffle, case: caseName } = {}, execution) {
   const workRoot = mkdtempSync(join(tmpdir(), 'live-diagram-geom-reg-'));
-  const results = [];
+  let suiteReceipt;
   let junctionDir = null;
 
   const gitSource = {
@@ -121,9 +95,15 @@ export async function runGeometryRegressions() {
   const c1 = buildV3Citation(gitSource, 'src/app.ts', 1, 3, workRoot, workRoot).html;
   const c2 = buildV3Citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html;
 
-  try {
+  let hostLifecycle;
+  const run = async suiteHost => {
+    const cases = createCaseRegistry(workRoot);
+    const evalInBrowser = (p, expr, o = {}) => originalEval(p, expr, { host: suiteHost, ...o });
+    const verifyFlowGeometry = (p, o = {}) => origVerifyFlowGeometry(p, { host: suiteHost, ...o });
+    const verifyClassDiagramLayout = (p, o = {}) => origVerifyClassDiagramLayout(p, { host: suiteHost, ...o });
+    const verifyLifecycleDiagram = (p, o = {}) => origVerifyLifecycleDiagram(p, { host: suiteHost, ...o });
     // Zone header geometry: SVG user-coordinate overlap, bounds and label containment.
-    {
+    cases.add("zone-geometry", async (results, workRoot) => {
       const viewBox = { x: 0, y: 0, w: 1200, h: 800 };
       const rect = (x, y, w, h) => ({ x, y, w, h });
       const zone = (pillRect, fields = {}) => ({
@@ -178,7 +158,7 @@ export async function runGeometryRegressions() {
           && emptyWide.layoutMetrics.topMargin === 0 && emptyWide.advisories[0]?.check === 'desktop-embedded-width',
         detail: { widthResults, hiddenWide, emptyWide },
       });
-    }
+    });
 
     // Exercise the actual browser extractors and CLI exit codes for missing vs unmeasurable geometry.
     {
@@ -215,23 +195,25 @@ export async function runGeometryRegressions() {
         ['nonempty label without bounds', h => h.replace('<text class="zone-label"', '<text display="none" class="zone-label"'), 2, 'zone-pill-unmeasurable', 'label bounding box'],
       ];
       for (const [type, html] of [['flow', renderFlowDiagram(flowSpec)], ['lifecycle', renderLifecycleDiagram(lifecycleSpec)]]) {
-        const observed = await runBounded(mutations, 2, async ([name, mutate, code, check, detail], i) => {
-          const candidate = mutate(html);
-          const file = join(workRoot, 'zone-' + type + '-' + i + '.html');
-          writeFileSync(file, candidate, 'utf8');
-          const checked = runNode(cliScript, ['check', type, file]);
-          const hit = code === 1 ? checked.json?.violations?.some(v => v.viewId === 'main' && v.check === check && v.detail.includes(detail))
-            : code === 2 ? checked.json?.reason === check && checked.json?.detail?.includes(detail)
-              : checked.json?.status === 'PASS';
-          return {
-            name: 'Zone DOM ' + type + ': ' + name, kind: code === 0 ? 'positive' : 'negative',
-            passed: candidate !== html && checked.status === code && Boolean(hit),
-            detail: { exit: checked.status, status: checked.json?.status, reason: checked.json?.reason, diagnostic: checked.json?.detail, violations: checked.json?.violations },
-          };
-        });
-        results.push(...observed);
+        for (const [i, [name, mutate, code, check, detail]] of mutations.entries()) {
+          cases.add('zone-' + type + '-' + i, async (results, workRoot) => {
+            const candidate = mutate(html);
+            const file = join(workRoot, 'zone-' + type + '-' + i + '.html');
+            writeFileSync(file, candidate, 'utf8');
+            const checked = await runNodeAsync(cliScript, ['check', type, file]);
+            const hit = code === 1 ? checked.json?.violations?.some(v => v.viewId === 'main' && v.check === check && v.detail.includes(detail))
+              : code === 2 ? checked.json?.reason === check && checked.json?.detail?.includes(detail)
+                : checked.json?.status === 'PASS';
+            results.push({
+              name: 'Zone DOM ' + type + ': ' + name, kind: code === 0 ? 'positive' : 'negative',
+              passed: candidate !== html && checked.status === code && Boolean(hit),
+              detail: { exit: checked.status, status: checked.json?.status, reason: checked.json?.reason, diagnostic: checked.json?.detail, violations: checked.json?.violations },
+            });
+          }, { serial: code === 0 });
+        }
       }
 
+      cases.add('zone-lifecycle-responsive', async (results, workRoot) => {
       const responsive = structuredClone(lifecycleSpec);
       responsive.layoutMode = 'responsive';
       responsive.views = [{ ...responsive.views[0], minWidth: 0 }, { ...responsive.views[0], id: 'wide', minWidth: 760 }];
@@ -239,13 +221,14 @@ export async function runGeometryRegressions() {
       const responsiveBad = join(workRoot, 'zone-lifecycle-responsive-bad.html');
       writeFileSync(responsiveBad, responsiveHtml.replace(/(<text class="zone-label"[^>]*)(?=>)/,
         '$1 transform="translate(3 0)"'), 'utf8');
-      const rResponsiveBad = runNode(cliScript, ['check', 'lifecycle', responsiveBad]);
+      const rResponsiveBad = await runNodeAsync(cliScript, ['check', 'lifecycle', responsiveBad]);
       results.push({
         name: 'Lifecycle responsive zone measurement failure exits 2',
         kind: 'negative',
         passed: rResponsiveBad.status === 2 && rResponsiveBad.json?.status === 'UNVERIFIED'
           && rResponsiveBad.json.reason === 'zone-pill-unmeasurable',
         detail: rResponsiveBad.json,
+      });
       });
 
       const lifecycleHtml = renderLifecycleDiagram(lifecycleSpec);
@@ -257,20 +240,22 @@ export async function runGeometryRegressions() {
         ['broken', brokenFont, 'font-load-failed'],
         ['hung', hungFont, 'font-load-timeout'],
       ]) {
+        cases.add('zone-lifecycle-' + name + '-font', async (results, workRoot) => {
         const file = join(workRoot, 'zone-lifecycle-' + name + '-font.html');
         writeFileSync(file, html, 'utf8');
-        const checked = runNode(checkLifecycleScript, [file]);
+        const checked = await runNodeAsync(checkLifecycleScript, [file]);
         results.push({
           name: 'Lifecycle ' + name + ' font: UNVERIFIED exit 2',
           kind: 'negative',
           passed: html !== lifecycleHtml && checked.status === 2 && checked.json?.status === 'UNVERIFIED' && checked.json.reason === reason,
           detail: { exit: checked.status, receipt: checked.json },
         });
+        }, { serial: name === 'hung' });
       }
     }
 
     // === 1. P12 (engine half) & P13: Collision-prone IDs, unverified edge computed styles, multi-view CLI PASS & 0 leaked profiles ===
-    {
+    cases.add("P12-P13", async (results, workRoot) => {
       const p12Html = renderFlowDiagram({
         diagramId: 'core-flow',
         citationMode: 'v3-strict',
@@ -364,38 +349,47 @@ export async function runGeometryRegressions() {
       });
 
       // P13: Both cli.mjs check flow and direct check-flow.mjs PASS on 2-view diagram with expectedViews/observedViews/0 violations & 0 leaked profiles
-      const isoTempCli = resolve(workRoot, 'iso-temp-p13-cli');
-      const isoTempDirect = resolve(workRoot, 'iso-temp-p13-direct');
-      mkdirSync(isoTempCli, { recursive: true });
-      mkdirSync(isoTempDirect, { recursive: true });
-      const cliPass = runNode(cliScript, ['check', 'flow', p12Path], {
-        env: { ...process.env, TEMP: isoTempCli, TMP: isoTempCli, TMPDIR: isoTempCli },
-      });
-      const directPass = runNode(checkFlowScript, [p12Path], {
-        env: { ...process.env, TEMP: isoTempDirect, TMP: isoTempDirect, TMPDIR: isoTempDirect },
-      });
-      const leakedCli = listProfiles(isoTempCli);
-      const leakedDirect = listProfiles(isoTempDirect);
-      const okP13 = (r, leaked) => r.status === 0
-        && r.json?.status === 'PASS'
-        && r.json?.expectedViews === 2
-        && r.json?.observedViews === 2
-        && Array.isArray(r.json?.violations) && r.json.violations.length === 0
-        && leaked.length === 0;
+      const productionTemp = mkdtempSync(join(systemTempDirectory(), 'ld-iso-temp-p13-'));
+      try {
+        const isoTempCli = resolve(productionTemp, 'iso-temp-p13-cli');
+        const isoTempDirect = resolve(productionTemp, 'iso-temp-p13-direct');
+        mkdirSync(isoTempCli, { recursive: true });
+        mkdirSync(isoTempDirect, { recursive: true });
+        const cliPass = await runNodeAsync(cliScript, ['check', 'flow', p12Path], {
+          env: { ...process.env, LIVE_DIAGRAM_HOST: 'cold', TEMP: isoTempCli, TMP: isoTempCli, TMPDIR: isoTempCli },
+        });
+        const directPass = await runNodeAsync(checkFlowScript, [p12Path], {
+          env: { ...process.env, LIVE_DIAGRAM_HOST: 'cold', TEMP: isoTempDirect, TMP: isoTempDirect, TMPDIR: isoTempDirect },
+        });
+        const leakedCli = listProfiles(isoTempCli);
+        const leakedDirect = listProfiles(isoTempDirect);
+        for (const isolated of [isoTempCli, isoTempDirect]) {
+          const hostProfiles = readdirSync(isolated).filter(name => name.startsWith('live-diagram-host-'));
+          if (hostProfiles.length) throw new Error('P13 host profiles remain in ' + isolated + ': ' + hostProfiles.join(', '));
+        }
+        const okP13 = (r, leaked) => r.status === 0
+          && r.json?.status === 'PASS'
+          && r.json?.expectedViews === 2
+          && r.json?.observedViews === 2
+          && Array.isArray(r.json?.violations) && r.json.violations.length === 0
+          && leaked.length === 0;
 
-      results.push({
-        name: 'P13: cli.mjs check flow & check-flow.mjs PASS on 2-view diagram (expectedViews=2, observedViews=2, 0 violations, 0 leaked live-diagram profiles)',
-        kind: 'positive',
-        passed: okP13(cliPass, leakedCli) && okP13(directPass, leakedDirect),
-        detail: {
-          cli: { exit: cliPass.status, status: cliPass.json?.status, expectedViews: cliPass.json?.expectedViews, observedViews: cliPass.json?.observedViews, violations: cliPass.json?.violations, leaked: leakedCli },
-          direct: { exit: directPass.status, status: directPass.json?.status, expectedViews: directPass.json?.expectedViews, observedViews: directPass.json?.observedViews, violations: directPass.json?.violations, leaked: leakedDirect },
-        },
-      });
-    }
+        results.push({
+          name: 'P13: cli.mjs check flow & check-flow.mjs PASS on 2-view diagram (expectedViews=2, observedViews=2, 0 violations, 0 leaked live-diagram profiles)',
+          kind: 'positive',
+          passed: okP13(cliPass, leakedCli) && okP13(directPass, leakedDirect),
+          detail: {
+            cli: { exit: cliPass.status, status: cliPass.json?.status, expectedViews: cliPass.json?.expectedViews, observedViews: cliPass.json?.observedViews, violations: cliPass.json?.violations, leaked: leakedCli },
+            direct: { exit: directPass.status, status: directPass.json?.status, expectedViews: directPass.json?.expectedViews, observedViews: directPass.json?.observedViews, violations: directPass.json?.violations, leaked: leakedDirect },
+          },
+        });
+      } finally {
+        rmSync(productionTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+      }
+    }, { serial: true });
 
     // === 2. N24a-g, N24p: Real headless browser geometry negative counterexamples ===
-    {
+    cases.add("N24-geometry", async (results, workRoot) => {
       const geomCases = [
         {
           name: 'N24a: Geometry check catches diagonal rounded-pill overlap (R1 M1 counterexample)',
@@ -513,7 +507,7 @@ export async function runGeometryRegressions() {
         },
       ];
 
-      const geomOutputs = await runBounded(geomCases, 2, async gc => {
+      const geomOutputs = await mapSeries(geomCases, async gc => {
         const outFile = resolve(workRoot, `${gc.spec.diagramId}.html`);
         writeFileSync(outFile, renderFlowDiagram(gc.spec), 'utf8');
         const rec = await verifyFlowGeometry(outFile);
@@ -583,10 +577,10 @@ export async function runGeometryRegressions() {
           detail: rBevel,
         });
       }
-    }
+    });
 
     // === 3. N24i, N24j, N24m, N24n, N24q: Panel/DOM contract fail-closed UNVERIFIED & completeness FAIL ===
-    {
+    cases.add("N24-panels", async (results, workRoot) => {
       const baseClean = renderFlowDiagram({
         diagramId: 'g-b1', citationMode: 'v3-strict', title: 'B1', views: [{
           id: 'v1', tabLabel: 'V1', width: 900, height: 340,
@@ -608,13 +602,12 @@ export async function runGeometryRegressions() {
       const fHidden = resolve(workRoot, 'g-b1-hidden.html');
       writeFileSync(fHidden, baseClean.replace('class="view-panel is-active"', 'class="view-panel" style="display:none"'), 'utf8');
 
-      const [rMissing, rEmpty, rNan, rZeroLen, rHidden] = await runBounded(
+      const [rMissing, rEmpty, rNan, rZeroLen, rHidden] = await mapSeries(
         [fMissing, fEmpty, fNan, fZeroLen, fHidden],
-        2,
         p => verifyFlowGeometry(p),
       );
-      const cliMissing = runNode(cliScript, ['check', 'flow', fMissing]);
-      const cliNan = runNode(cliScript, ['check', 'flow', fNan]);
+      const cliMissing = await runNodeAsync(cliScript, ['check', 'flow', fMissing]);
+      const cliNan = await runNodeAsync(cliScript, ['check', 'flow', fNan]);
 
       results.push({
         name: 'N24i: Missing/empty data-expected-tracks & hidden panel -> UNVERIFIED (exit 2); NaN & zero-length track -> FAIL completeness (exit 1)',
@@ -673,9 +666,8 @@ export async function runGeometryRegressions() {
           .replace('aria-labelledby="tab-v1"', 'aria-labelledby="tab-v0"'),
         'utf8',
       );
-      const [rDual, rCssVis, rSwap, rDupTabId] = await runBounded(
+      const [rDual, rCssVis, rSwap, rDupTabId] = await mapSeries(
         [fDual, fCssVis, fSwap, fDupTabId],
-        2,
         p => verifyFlowGeometry(p),
       );
       results.push({
@@ -702,10 +694,10 @@ export async function runGeometryRegressions() {
         passed: rDupTabId.status === 'UNVERIFIED' && rDupTabId.reason === 'tab-switch-failed',
         detail: rDupTabId,
       });
-    }
+    });
 
     // === 4. N24o, N24k, N24f (direct), N24l: CDP drop, font failure/timeout, unavailable browser, trailing flags & dir input ===
-    {
+    cases.add("N24-transport-and-hung-font", async (results, workRoot) => {
       const sampleOk = resolve(workRoot, 'g-h1-nav-ok.html');
       const baseClean = renderFlowDiagram({
         diagramId: 'g-nav', citationMode: 'v3-strict', title: 'Nav Drop', views: [{
@@ -743,7 +735,7 @@ globalThis.WebSocket.prototype.send = function(data) {
           const isoTempNav = resolve(workRoot, `iso-temp-nav-${entryLabel}-${mode}`);
           mkdirSync(isoTempNav, { recursive: true });
           const markerFile = resolve(workRoot, `ws-marker-${entryLabel}-${mode}.txt`);
-          const r = spawnSync(process.execPath, argv, {
+          const r = await runProcessAsync(process.execPath, argv, {
             encoding: 'utf8',
             env: {
               ...process.env,
@@ -783,7 +775,7 @@ globalThis.WebSocket.prototype.send = function(data) {
       writeFileSync(fBrokenFont, baseClean.replace('</style>', '@font-face { font-family: "MissingTestFont"; src: url("missing-font-xyz.woff2"); } .edge-pill-text { font-family: "MissingTestFont", sans-serif; }</style>'), 'utf8');
       const isoTempFont = resolve(workRoot, 'iso-temp-font');
       mkdirSync(isoTempFont, { recursive: true });
-      const cliFont = runNode(checkFlowScript, [fBrokenFont], {
+      const cliFont = await runNodeAsync(checkFlowScript, [fBrokenFont], {
         env: { ...process.env, TEMP: isoTempFont, TMP: isoTempFont, TMPDIR: isoTempFont },
       });
       const leakedFontCli = listProfiles(isoTempFont);
@@ -808,7 +800,7 @@ globalThis.WebSocket.prototype.send = function(data) {
       });
 
       // N24f (direct entrypoint complementing T2): check-flow.mjs returns UNVERIFIED exit 2 when browser unavailable
-      const rNoBrowser = runNode(checkFlowScript, [sampleOk, '--browser', resolve(workRoot, 'no-such-browser.exe')]);
+      const rNoBrowser = await runNodeAsync(checkFlowScript, [sampleOk, '--browser', resolve(workRoot, 'no-such-browser.exe')]);
       results.push({
         name: 'N24f-direct: check-flow.mjs returns UNVERIFIED (exit 2, browser-not-found) when browser is unavailable (complements T2)',
         kind: 'negative',
@@ -824,9 +816,9 @@ globalThis.WebSocket.prototype.send = function(data) {
         ['direct-flow', checkFlowScript, []],
         ['direct-class', checkClassScript, []],
       ]) {
-        const rTB = runNode(script, [...prefix, sampleOk, '--browser']);
-        const rTO = runNode(script, [...prefix, sampleOk, '--out']);
-        const rDir = runNode(script, [...prefix, workRoot]);
+        const rTB = await runNodeAsync(script, [...prefix, sampleOk, '--browser']);
+        const rTO = await runNodeAsync(script, [...prefix, sampleOk, '--out']);
+        const rDir = await runNodeAsync(script, [...prefix, workRoot]);
         n24lChecks.push({
           label,
           trailBrowser: { exit: rTB.status, status: rTB.json?.status },
@@ -843,10 +835,10 @@ globalThis.WebSocket.prototype.send = function(data) {
         passed: n24lChecks.every(x => x.ok),
         detail: n24lChecks,
       });
-    }
+    }, { serial: true });
 
     // === 5. P14 (engine half): All 7 hash deep-link state transitions & collision rules ===
-    {
+    cases.add("P14-deep-links", async (results, workRoot) => {
       const deepPath = resolve(workRoot, 'p14-deep.html');
       writeFileSync(deepPath, renderFlowDiagram({
         diagramId: 'core-flow',
@@ -917,7 +909,7 @@ globalThis.WebSocket.prototype.send = function(data) {
         ],
       }), 'utf8');
 
-      const [dlProbe, colProbe, prefixProbe] = await runBounded([
+      const [dlProbe, colProbe, prefixProbe] = await mapSeries([
         () => evalInBrowser(deepPath, `(async () => {
           const activeId = () => document.querySelector('.view-panel.is-active')?.id;
           const targetId = () => document.querySelector(':target')?.id || null;
@@ -966,7 +958,7 @@ globalThis.WebSocket.prototype.send = function(data) {
           const backTarget = targetId();
           return { initView, initTarget, afterSecond, secondTarget, backToMain, backTarget };
         })()`, { hash: '#view-main' }),
-      ], 2, fn => fn());
+      ], fn => fn());
 
       results.push({
         name: 'P14-engine: Hash deep-link native :target (#view-resume/#view-a_b/#view-main/#view-view-main/#diagram-source-index), hero sync, raw #main/#a/b fallback & unknown hash no-op',
@@ -994,10 +986,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           && prefixProbe?.backTarget === 'view-main',
         detail: { dlProbe, colProbe, prefixProbe },
       });
-    }
+    });
 
     // === 6. P17 (engine half): Windows Junction / POSIX dir symlink missing-args exit 2 & flow render layoutMetrics ===
-    {
+    cases.add("P17-junction", async (results, workRoot) => {
       junctionDir = resolve(workRoot, 'skill-junction');
       let linked = false;
       try {
@@ -1009,11 +1001,11 @@ globalThis.WebSocket.prototype.send = function(data) {
       if (!linked) {
         results.push({ name: 'P17-engine: Junction CLI entry check', kind: 'positive', passed: false, detail: 'failed to create test junction' });
       } else {
-        const jCli = runNode(resolve(junctionDir, 'scripts', 'cli.mjs'));
-        const jRF = runNode(resolve(junctionDir, 'scripts', 'render-flow.mjs'));
-        const jCF = runNode(resolve(junctionDir, 'scripts', 'check-flow.mjs'));
-        const jRC = runNode(resolve(junctionDir, 'scripts', 'render-class.mjs'));
-        const jCC = runNode(resolve(junctionDir, 'scripts', 'check-class.mjs'));
+        const jCli = await runNodeAsync(resolve(junctionDir, 'scripts', 'cli.mjs'));
+        const jRF = await runNodeAsync(resolve(junctionDir, 'scripts', 'render-flow.mjs'));
+        const jCF = await runNodeAsync(resolve(junctionDir, 'scripts', 'check-flow.mjs'));
+        const jRC = await runNodeAsync(resolve(junctionDir, 'scripts', 'render-class.mjs'));
+        const jCC = await runNodeAsync(resolve(junctionDir, 'scripts', 'check-class.mjs'));
 
         const jSpec = resolve(workRoot, 'p17-flow.spec.json');
         const jOutCli = resolve(workRoot, 'p17-flow-cli.html');
@@ -1028,8 +1020,8 @@ globalThis.WebSocket.prototype.send = function(data) {
             edges: [{ id: 'e1', from: 'n1', to: 'n2', tone: 'blue', points: [[220, 124], [520, 124]] }],
           }],
         }), 'utf8');
-        const jFlowCli = runNode(resolve(junctionDir, 'scripts', 'cli.mjs'), ['render', 'flow', jSpec, jOutCli]);
-        const jFlowDirect = runNode(resolve(junctionDir, 'scripts', 'render-flow.mjs'), [jSpec, jOutDirect]);
+        const jFlowCli = await runNodeAsync(resolve(junctionDir, 'scripts', 'cli.mjs'), ['render', 'flow', jSpec, jOutCli]);
+        const jFlowDirect = await runNodeAsync(resolve(junctionDir, 'scripts', 'render-flow.mjs'), [jSpec, jOutDirect]);
 
         results.push({
           name: 'P17-engine: Junction/symlink CLI entries exit 2 on missing args & flow render outputs OK + layoutMetrics',
@@ -1048,10 +1040,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           },
         });
       }
-    }
+    }, { serial: true });
 
     // === 7. N25, N26, N27, P20/N27b: Render-time semantics, edge-crosses-node, collinear overlap, rounded corners & Bezier fold-back ===
-    {
+    cases.add("N25-N27-flow", async (results, workRoot) => {
       // N25: Cross-view conflicting node.id semantics
       let errMsg = '';
       try {
@@ -1273,10 +1265,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           && foldBackErr.includes('edge-collinear-overlap'),
         detail: { roundedStatus: rRounded.status, shortFoldStatus: rShortFold.status, foldBackErr },
       });
-    }
+    });
 
     // === 8. P22 (engine DOM assertions half): Collision-free class IDs, WCAG focus/Escape, read/audit toggle, scoped type cites, member vs entity targets, no-JS enum & enum XSS literal ===
-    {
+    cases.add("P22-class-dom", async (results, workRoot) => {
       const classHtml = renderClassDiagram({
         diagramId: 'p22-class-dom',
         citationMode: 'v3-strict',
@@ -1392,10 +1384,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           && Boolean(domCheck?.wcagFocusAndEsc),
         detail: { uniqueClassIds, layoutStatus: layout.status, domCheck },
       });
-    }
+    });
 
     // === 9. N22-render: Class strict & optional security/coord rejections + references/flow.md & references/class.md doc samples ===
-    {
+    cases.add("N22-render", async (results, workRoot) => {
       const baseSpec = {
         diagramId: 'bad-class',
         citationMode: 'v3-strict',
@@ -1516,10 +1508,10 @@ globalThis.WebSocket.prototype.send = function(data) {
         passed: rejected.every(x => x.threw) && flowDocSampleOk && classDocSampleOk,
         detail: { rejectedCount: rejected.filter(x => x.threw).length, totalRejectedCases: rejected.length, flowDocSampleOk, classDocSampleOk, failures: rejected.filter(x => !x.threw) },
       });
-    }
+    });
 
     // === 10. N22-cli (class duplicate flags complementing T7): cli.mjs check class & check-class.mjs ===
-    {
+    cases.add("N22-cli", async (results, workRoot) => {
       const validClassFile = resolve(workRoot, 'valid-class-dup.html');
       const origContent = renderClassDiagram({
         diagramId: 'dup-flag-class',
@@ -1534,10 +1526,10 @@ globalThis.WebSocket.prototype.send = function(data) {
       });
       writeFileSync(validClassFile, origContent, 'utf8');
       const dupChecks = [
-        ['cli-dup-out', 'duplicate option: --out', runNode(cliScript, ['check', 'class', validClassFile, '--out', resolve(workRoot, 'a.json'), '--out', resolve(workRoot, 'b.json')])],
-        ['cli-dup-browser', 'duplicate option: --browser', runNode(cliScript, ['check', 'class', validClassFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
-        ['direct-dup-out', 'duplicate option: --out', runNode(checkClassScript, [validClassFile, '--out', resolve(workRoot, 'c.json'), '--out', resolve(workRoot, 'd.json')])],
-        ['direct-dup-browser', 'duplicate option: --browser', runNode(checkClassScript, [validClassFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
+        ['cli-dup-out', 'duplicate option: --out', await runNodeAsync(cliScript, ['check', 'class', validClassFile, '--out', resolve(workRoot, 'a.json'), '--out', resolve(workRoot, 'b.json')])],
+        ['cli-dup-browser', 'duplicate option: --browser', await runNodeAsync(cliScript, ['check', 'class', validClassFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
+        ['direct-dup-out', 'duplicate option: --out', await runNodeAsync(checkClassScript, [validClassFile, '--out', resolve(workRoot, 'c.json'), '--out', resolve(workRoot, 'd.json')])],
+        ['direct-dup-browser', 'duplicate option: --browser', await runNodeAsync(checkClassScript, [validClassFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
       ];
       const bytesIntact = readFileSync(validClassFile, 'utf8') === origContent;
       results.push({
@@ -1561,10 +1553,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           })),
         },
       });
-    }
+    });
 
     // === 11. Lifecycle Self-Loop Geometry, Marker ArrowTip, Doc Skeleton & CLI Flag Regressions ===
-    {
+    cases.add("lifecycle-and-sequence", async (results, workRoot) => {
       const regularNode = { id: 's1', shape: 'card', x: 100, y: 120, w: 200, h: 88 };
       const doubleNode = { id: 's2', shape: 'double', x: 100, y: 120, w: 200, h: 88 };
       const dRegOuter = pointToOuterRectContourDist(200, 120, regularNode);
@@ -1664,14 +1656,14 @@ globalThis.WebSocket.prototype.send = function(data) {
         }
       } catch {}
 
-      const typesRes = runNode(cliScript, ['types']);
+      const typesRes = await runNodeAsync(cliScript, ['types']);
       const typesHasLifecycle = typesRes.status === 0
         && Array.isArray(typesRes.json?.types)
         && typesRes.json.types.some(t => t.type === 'lifecycle');
 
       const dupLifecycleChecks = validLifecycleFile ? [
-        ['cli-lc-dup-out', 'duplicate option: --out', runNode(cliScript, ['check', 'lifecycle', validLifecycleFile, '--out', resolve(workRoot, 'la.json'), '--out', resolve(workRoot, 'lb.json')])],
-        ['direct-lc-dup-browser', 'duplicate option: --browser', runNode(checkLifecycleScript, [validLifecycleFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
+        ['cli-lc-dup-out', 'duplicate option: --out', await runNodeAsync(cliScript, ['check', 'lifecycle', validLifecycleFile, '--out', resolve(workRoot, 'la.json'), '--out', resolve(workRoot, 'lb.json')])],
+        ['direct-lc-dup-browser', 'duplicate option: --browser', await runNodeAsync(checkLifecycleScript, [validLifecycleFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
       ] : [];
       const lcIntact = validLifecycleFile ? readFileSync(validLifecycleFile, 'utf8') === lifecycleOrigHtml : false;
 
@@ -1914,8 +1906,8 @@ globalThis.WebSocket.prototype.send = function(data) {
         && typesRes.json.types.some(t => t.type === 'sequence');
       const checkSequenceScript = resolve(dirname(cliScript), 'check-sequence.mjs');
       const dupSequenceChecks = validSeqFile ? [
-        ['cli-seq-dup-out', 'duplicate option: --out', runNode(cliScript, ['check', 'sequence', validSeqFile, '--out', resolve(workRoot, 'sa.json'), '--out', resolve(workRoot, 'sb.json')])],
-        ['direct-seq-dup-browser', 'duplicate option: --browser', runNode(checkSequenceScript, [validSeqFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
+        ['cli-seq-dup-out', 'duplicate option: --out', await runNodeAsync(cliScript, ['check', 'sequence', validSeqFile, '--out', resolve(workRoot, 'sa.json'), '--out', resolve(workRoot, 'sb.json')])],
+        ['direct-seq-dup-browser', 'duplicate option: --browser', await runNodeAsync(checkSequenceScript, [validSeqFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
       ] : [];
       const seqIntact = validSeqFile ? readFileSync(validSeqFile, 'utf8') === seqOrigHtml : false;
 
@@ -1949,10 +1941,10 @@ globalThis.WebSocket.prototype.send = function(data) {
           typesHasSequence,
         },
       });
-    }
+    });
 
     // === 14. Scenario-geom: model reducer, layout engine (vertical wide capsule + same-slot bi-dir port separation), shared geometry mutations, doc skeleton & CLI flags ===
-    {
+    cases.add("scenario-geometry", async (results, workRoot) => {
       const makeUnitScenarioSpec = () => ({
         diagramId: 'scen-unit-geom',
         title: 'Scenario Unit Geometry',
@@ -2151,14 +2143,14 @@ globalThis.WebSocket.prototype.send = function(data) {
           writeFileSync(validScenFile, scenOrigHtml, 'utf8');
         } catch {}
       }
-      const scenTypesRes = runNode(cliScript, ['types']);
+      const scenTypesRes = await runNodeAsync(cliScript, ['types']);
       const typesHasScenario = scenTypesRes.status === 0
         && Array.isArray(scenTypesRes.json?.types)
         && scenTypesRes.json.types.some(t => t.type === 'scenario');
       const checkScenarioScript = resolve(dirname(cliScript), 'check-scenario.mjs');
       const dupScenarioChecks = validScenFile ? [
-        ['cli-scen-dup-out', 'duplicate option: --out', runNode(cliScript, ['check', 'scenario', validScenFile, '--out', resolve(workRoot, 'sca.json'), '--out', resolve(workRoot, 'scb.json')])],
-        ['direct-scen-dup-browser', 'duplicate option: --browser', runNode(checkScenarioScript, [validScenFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
+        ['cli-scen-dup-out', 'duplicate option: --out', await runNodeAsync(cliScript, ['check', 'scenario', validScenFile, '--out', resolve(workRoot, 'sca.json'), '--out', resolve(workRoot, 'scb.json')])],
+        ['direct-scen-dup-browser', 'duplicate option: --browser', await runNodeAsync(checkScenarioScript, [validScenFile, '--browser', 'a.exe', '--browser', 'b.exe'])],
       ] : [];
       const scenIntact = validScenFile ? readFileSync(validScenFile, 'utf8') === scenOrigHtml : false;
 
@@ -2191,27 +2183,39 @@ globalThis.WebSocket.prototype.send = function(data) {
           typesHasScenario,
         },
       });
-    }
+    });
+    suiteReceipt = await cases.run({ concurrency, shuffle, case: caseName }, execution);
+  };
+
+  try {
+    await withBrowser({ host, profileRoot: workRoot, onClose: result => { hostLifecycle = result; } }, run);
   } finally {
+    const hostProfiles = readdirSync(workRoot).filter(name => name.startsWith('live-diagram-host-'));
+    if (hostProfiles.length) throw new Error('Geometry suite host profiles remain: ' + hostProfiles.join(', '));
     if (junctionDir) {
       try { unlinkSync(junctionDir); } catch {
         try { rmdirSync(junctionDir); } catch {}
       }
     }
-    try { rmSync(workRoot, { recursive: true, force: true }); } catch {}
+    try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch {}
   }
 
+  const { results, schedule, subprocessTemp } = suiteReceipt;
   const failed = results.filter(r => !r.passed);
   return {
-    status: failed.length === 0 ? 'PASS' : 'FAIL',
+    status: suiteReceipt.cancelled && failed.length === 0 ? 'CANCELLED'
+      : !suiteReceipt.cancelled && failed.length === 0 ? 'PASS' : 'FAIL',
     passed: results.length - failed.length,
     total: results.length,
     results,
+    hostLifecycle,
+    schedule,
+    subprocessTemp,
   };
 }
 
 if (isMainModule(import.meta.url)) {
-  const summary = await runGeometryRegressions();
+  const summary = await runGeometryRegressions(parseSuiteArgs(process.argv.slice(2)));
   console.log(JSON.stringify(summary, null, 2));
   process.exit(summary.status === 'PASS' ? 0 : 1);
 }

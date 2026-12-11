@@ -17,10 +17,13 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import {
   evalInBrowser,
+  withBrowser,
+  flushFrame,
   formatUnverifiedCliReceipt,
   parseCheckCli,
   sha256File,
   writeReceiptSafe,
+  pollPageCondition, waitForPageCondition,
 } from './lib/cdp-browser.mjs';
 import {
   checkSequenceLayoutGeometry,
@@ -294,6 +297,15 @@ function checkBoxContainment(outer, inner, pad = 1.5) {
   );
 }
 
+function popoverReady(ownerId, { pinned = false } = {}) {
+  return `(() => {
+    const pop = document.querySelector('#node-popover:not([hidden])');
+    return pop && pop.dataset.itemId === ${JSON.stringify(ownerId)}
+      && (!${pinned} || document.getElementById('pop-pin-tag')?.hidden === false)
+      && pop.getBoundingClientRect().width > 0;
+  })()`;
+}
+
 async function setViewport(session, sessionId, width, height) {
   await session.send('Emulation.setDeviceMetricsOverride', {
     width,
@@ -301,7 +313,19 @@ async function setViewport(session, sessionId, width, height) {
     deviceScaleFactor: 1,
     mobile: width <= 480,
   }, sessionId);
-  await sleep(60);
+  await waitForPageCondition(session, sessionId, `(() => {
+    if (!matchMedia('(width: ${width}px) and (height: ${height}px)').matches) return false;
+    const shell = document.querySelector('.diagram-shell[data-layout-mode="responsive"]');
+    if (!shell) return true;
+    // Media-query change handlers can run after CDP has applied the new size.
+    const expected = Array.from(shell.querySelectorAll('.view-panel[data-layout-min-width]'))
+      .reduce((selected, panel) => {
+        const min = Number(panel.dataset.layoutMinWidth);
+        return min <= ${width} && (!selected || min > Number(selected.dataset.layoutMinWidth))
+          ? panel : selected;
+      }, null);
+    return expected?.classList.contains('is-active') === true;
+  })()`, 1000);
 }
 
 async function dispatchMouseMove(session, sessionId, x, y) {
@@ -1194,7 +1218,7 @@ function checkMotionAndUnverified(rawPanel, s1, s2, p1, p2, r1, r2, viewId) {
   return violations;
 }
 
-async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
+async function runEmbeddedHostChecks(diagramPath, diagramId, host, browserPath) {
   const hostDir = mkdtempSync(join(tmpdir(), 'live-diagram-rpr-host-'));
   const hostHtmlPath = join(hostDir, 'host.html');
   const diagUrl = pathToFileURL(resolve(diagramPath)).href;
@@ -1202,10 +1226,6 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
 <html lang="zh-CN">
 <head><meta charset="utf-8"/><style>body{margin:0}#wrap{width:960px}#seq-frame{width:100%;height:600px;border:0;display:block}#rogue{width:120px;height:40px}</style></head>
 <body>
-  <div id="wrap">
-    <iframe id="seq-frame" src="${diagUrl}"></iframe>
-  </div>
-  <iframe id="rogue" srcdoc="<!doctype html><script>/* sibling frame */</script>"></iframe>
   <script>
     window.__validEvents = [];
     window.__rejectedWrongSrc = 0;
@@ -1236,23 +1256,24 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
       });
     });
   </script>
+  <div id="wrap">
+    <iframe id="seq-frame" src="${diagUrl}"></iframe>
+  </div>
+  <iframe id="rogue" srcdoc="<!doctype html><script>/* sibling frame */</script>"></iframe>
 </body>
 </html>`;
   writeFileSync(hostHtmlPath, hostHtml, 'utf8');
 
   try {
     return await evalInBrowser(hostHtmlPath, null, {
-      browserPath,
+      host, browserPath,
       viewport: { width: 1200, height: 1000 },
       run: async (session, sessionId) => {
         const errors = [];
         // Wait for valid rpr-diagram-ready + initial resize (strictly filtered by source & diagramId)
-        let events = [];
-        for (let t = 0; t < 30; t += 1) {
-          events = await session.eval('window.__validEvents', sessionId);
-          if (events.some(e => e.type === 'rpr-diagram-ready') && events.some(e => e.type === 'rpr-diagram-resize')) break;
-          await sleep(60);
-        }
+        await waitForPageCondition(session, sessionId, `window.__validEvents.some(e => e.type === 'rpr-diagram-ready')
+          && window.__validEvents.some(e => e.type === 'rpr-diagram-resize')`, 1800);
+        const events = await session.eval('window.__validEvents', sessionId);
         const readyEv = events.find(e => e.type === 'rpr-diagram-ready');
         if (!readyEv) {
           errors.push('missing valid rpr-diagram-ready from expected source & diagramId');
@@ -1287,7 +1308,7 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
         const parentCmdResult = await session.eval(`(async () => {
           const frame = document.getElementById('seq-frame');
           frame.contentWindow.postMessage({ type: 'rpr-theme-change', theme: 'dark' }, '*');
-          await new Promise(r => setTimeout(r, 60));
+          await (${pollPageCondition})(() => frame.contentDocument?.documentElement?.dataset.theme === 'dark', 1000);
           const themeFromParent = frame.contentDocument.documentElement.getAttribute('data-theme');
 
           frame.contentWindow.eval("window.postMessage({ type: 'rpr-theme-change', theme: 'light' }, '*')");
@@ -1295,12 +1316,12 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
           const themeAfterSelfSpoof = frame.contentDocument.documentElement.getAttribute('data-theme');
 
           frame.contentWindow.postMessage({ type: 'rpr-view-change', view: 'audit' }, '*');
-          await new Promise(r => setTimeout(r, 60));
+          await (${pollPageCondition})(() => frame.contentDocument?.documentElement?.dataset.view === 'audit', 1000);
           const viewAfterAudit = frame.contentDocument.documentElement.getAttribute('data-view');
 
           frame.contentWindow.postMessage({ type: 'rpr-theme-change', theme: 'light' }, '*');
           frame.contentWindow.postMessage({ type: 'rpr-view-change', view: 'read' }, '*');
-          await new Promise(r => setTimeout(r, 60));
+          await (${pollPageCondition})(() => frame.contentDocument?.documentElement?.dataset.theme === 'light' && frame.contentDocument?.documentElement?.dataset.view === 'read', 1000);
           return { themeFromParent, themeAfterSelfSpoof, viewAfterAudit };
         })()`, sessionId);
 
@@ -1316,13 +1337,15 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
 
         // 960 (initial) -> 390 -> 960 shrink-back + separate <=2400px vs >2400px embedded branches
         const flushCompositor = async () => {
-          try { await session.send('Page.captureScreenshot', { format: 'png' }, sessionId); } catch {}
+          try { await flushFrame(session, sessionId); } catch {}
         };
         const waitReceiptHost = async (triggerExpr, preSettleMs = 40) => {
           const prevCount = await session.eval(`window.__validEvents.filter(e => e.type === 'rpr-diagram-resize').length`, sessionId);
           await session.eval(triggerExpr, sessionId);
           await flushCompositor();
-          if (preSettleMs > 0) await sleep(preSettleMs);
+          const hasFreshResize = `window.__validEvents.filter(e => e.type === 'rpr-diagram-resize').length > ${prevCount}`;
+          if (preSettleMs > 0) await waitForPageCondition(session, sessionId, hasFreshResize, preSettleMs);
+          // The resize budget is shared across the retries so missing receipts do not multiply the timeout.
           for (let k = 0; k < 20; k += 1) {
             const snap = await session.eval(`(() => {
               const frame = document.getElementById('seq-frame');
@@ -1344,7 +1367,7 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
             })()`, sessionId);
             if (snap.freshReceipt) return snap;
             if (k === 5 || k === 12) await flushCompositor();
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, hasFreshResize, 75);
           }
           return await session.eval(`(() => {
             const frame = document.getElementById('seq-frame');
@@ -1394,7 +1417,7 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
             const curGutter = Math.max(0, win.innerWidth - docEl.clientWidth);
             if (curGutter > 0) {
               wrap.style.width = (960 + curGutter) + 'px';
-              await new Promise(r => setTimeout(r, 60));
+              await (${pollPageCondition})(() => win.innerWidth === 960 + curGutter && docEl.clientWidth > 0, 1500);
             } else if (docEl.scrollHeight <= win.innerHeight) {
               const prevOvY = docEl.style.overflowY;
               docEl.style.overflowY = 'scroll';
@@ -1402,7 +1425,7 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
               docEl.style.overflowY = prevOvY;
               if (forcedGutter > 0) {
                 wrap.style.width = (960 + forcedGutter) + 'px';
-                await new Promise(r => setTimeout(r, 60));
+                await (${pollPageCondition})(() => win.innerWidth === 960 + forcedGutter && docEl.clientWidth > 0, 1500);
               }
             }
             const tallMaxScroll = Math.max(0, docEl.scrollHeight - win.innerHeight);
@@ -1426,7 +1449,11 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
             const frame = document.getElementById('seq-frame');
             frame.style.height = Math.min(Number(${JSON.stringify(r960b.h ?? actualNaturalH)}) || 600, 2400) + 'px';
           })()`, sessionId);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, `(() => {
+            const frame = document.getElementById('seq-frame');
+            const expected = Math.min(Number(${JSON.stringify(r960b.h ?? actualNaturalH)}) || 600, 2400);
+            return Math.abs((frame?.contentWindow?.innerHeight ?? 0) - expected) <= 1;
+          })()`, 1500);
           const tallMetrics = await verifyTallScrollHost();
           resizeCheck = { r960a, r390, r960b, actualNaturalH, isNaturallyTall, ...tallMetrics };
         } else {
@@ -1435,7 +1462,11 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
               const frame = document.getElementById('seq-frame');
               frame.style.height = Math.min(Number(${JSON.stringify(targetH)}) || 600, 2400) + 'px';
             })()`, sessionId);
-            await sleep(50);
+            await waitForPageCondition(session, sessionId, `(() => {
+            const frame = document.getElementById('seq-frame');
+            const expected = Math.min(Number(${JSON.stringify(targetH)}) || 600, 2400);
+            return Math.abs((frame?.contentWindow?.innerHeight ?? 0) - expected) <= 1;
+          })()`, 1500);
             return await session.eval(`(() => {
               const frame = document.getElementById('seq-frame');
               const docEl = frame.contentDocument.documentElement;
@@ -1462,7 +1493,11 @@ async function runEmbeddedHostChecks(diagramPath, diagramId, browserPath) {
             const frame = document.getElementById('seq-frame');
             frame.style.height = Math.min(Number(${JSON.stringify(rSpacerTall.h)}) || 600, 2400) + 'px';
           })()`, sessionId);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, `(() => {
+            const frame = document.getElementById('seq-frame');
+            const expected = Math.min(Number(${JSON.stringify(rSpacerTall.h)}) || 600, 2400);
+            return Math.abs((frame?.contentWindow?.innerHeight ?? 0) - expected) <= 1;
+          })()`, 1500);
           const spacerTallMetrics = await verifyTallScrollHost();
 
           const rRestored = await waitReceiptHost(`(() => {
@@ -1555,9 +1590,9 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
   const checksPassed = [];
   let browserInfo = null;
 
-  try {
+  const check = async host => {
     const mainReport = await evalInBrowser(absPath, null, {
-      browserPath: opts.browserPath ?? null,
+      host, browserPath: opts.browserPath ?? null,
       viewport: { width: 1280, height: 900 },
       beforeNavigate: async (session, sessionId) => {
         await session.send('Emulation.setEmulatedMedia', {
@@ -1604,7 +1639,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
             await waitRaf2(session, sessionId);
           } else if (overview.tabCount > 0) {
             await session.eval(`document.getElementById('tab-v${i}')?.click()`, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `(() => { const button = document.getElementById('tab-v${i}'); return document.getElementById(button?.getAttribute('aria-controls'))?.classList.contains('is-active'); })()`, 1000);
           }
 
           const rawPanel = await session.eval(EXTRACT_PANEL_GEOM_EXPR(i, isResponsive), sessionId);
@@ -1705,7 +1740,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
               for (const el of panel.querySelectorAll('[data-item-id]')) {
                 const id = el.getAttribute('data-item-id');
                 el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-                await new Promise(r => setTimeout(r, 10));
+                await (${pollPageCondition})(() => !pop?.hidden && pop?.dataset.itemId === id, 300);
                 const links = (pop && !pop.hidden)
                   ? [...pop.querySelectorAll('a.pop-source-link')].map(a => ({
                       kind: a.classList.contains('cite') ? 'cite' : 'ref',
@@ -1748,7 +1783,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
         await setViewport(session, sessionId, 1280, 900);
         if (overview.tabCount > 0) {
           await session.eval(`document.getElementById('tab-v0')?.click()`, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `(() => { const button = document.getElementById('tab-v0'); return document.getElementById(button?.getAttribute('aria-controls'))?.classList.contains('is-active'); })()`, 1000);
         }
 
         // 2. Global index & 3-way link parity (#sequence-meta == #diagram-source-index == #node-popover)
@@ -1828,7 +1863,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
           const cx = pt?.cx ?? tr.cx;
           const cy = pt?.cy ?? tr.cy;
           await dispatchMouseMove(session, sessionId, cx, cy);
-          await sleep(160);
+          await waitForPageCondition(session, sessionId, popoverReady(tr.itemId), 1000);
           const popHover = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             if (!p || p.hidden) return { open: false };
@@ -1871,7 +1906,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
 
           // Click trigger to pin -> move mouse away -> hold > 240ms -> press Escape to dismiss
           await dispatchMouseClick(session, sessionId, cx, cy);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, popoverReady(tr.itemId, { pinned: true }), 1000);
           await dispatchMouseMove(session, sessionId, 8, 8);
           await sleep(240);
           const popPinned = await session.eval(`(() => {
@@ -1884,7 +1919,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
           }
 
           await dispatchEscapeKey(session, sessionId);
-          await sleep(60);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && (document.activeElement?.dataset.itemId ?? document.activeElement?.dataset.popoverRef) === ${JSON.stringify(tr.itemId)}`, 1000);
           const afterEsc = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             const active = document.activeElement;
@@ -1911,7 +1946,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
         // Verify trigFocus preemption protection: focusing one header prevents hovering sibling header from stealing popover
         {
           await dispatchMouseMove(session, sessionId, 4, 4);
-          await sleep(20);
+          await waitForPageCondition(session, sessionId, `!document.querySelector('.view-panel.is-active [data-item-id]:hover')`, 1000);
           const pt1 = await session.eval(`(() => {
             const panel = document.querySelector('.view-panel.is-active');
             if (!panel) return null;
@@ -1950,13 +1985,18 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
               }
             }
             await dispatchEscapeKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && (document.activeElement?.dataset.itemId ?? document.activeElement?.dataset.popoverRef) === ${JSON.stringify(pt1.t0Id)}`, 1000);
           }
         }
 
         // 4. Narrow viewport (390x844) readability + effective font size + per-class offscreen link/Escape cycle
         await setViewport(session, sessionId, 390, 844);
-        await sleep(80);
+        await waitForPageCondition(session, sessionId, `(() => {
+          const panel = document.querySelector('.view-panel.is-active');
+          const stage = panel?.querySelector('.svg-stage');
+          return stage?.clientWidth > 0 && document.fonts?.status !== 'loading'
+            && panel.dataset.scrollable === String(Number(stage.scrollWidth > stage.clientWidth + 1));
+        })()`, 1000);
         const narrowCheck = await session.eval(`(() => {
           const docOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
           const panel = document.querySelector('.view-panel.is-active');
@@ -2060,7 +2100,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
             el.focus();
           })()`, sessionId);
           await dispatchEnterKey(session, sessionId);
-          await sleep(80);
+          await waitForPageCondition(session, sessionId, popoverReady(tgt.itemId), 1000);
           const openRes = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             const pr = p ? p.getBoundingClientRect() : null;
@@ -2079,7 +2119,7 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
 
           if (tgt.hasLinks && openRes.open) {
             await dispatchTabKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `Boolean(document.activeElement?.matches('#node-popover a.pop-source-link'))`, 1000);
             const tabRes = await session.eval(`(() => {
               const p = document.getElementById('node-popover');
               const a = document.activeElement;
@@ -2119,7 +2159,16 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
           }
 
           await dispatchEscapeKey(session, sessionId);
-          await sleep(100);
+          await waitForPageCondition(session, sessionId, `(() => {
+            const active = document.activeElement;
+            if (!document.getElementById('node-popover')?.hidden || active?.dataset.itemId !== ${JSON.stringify(tgt.itemId)}) return false;
+            if (!${forcedOffscreen}) return true;
+            const stage = document.querySelector('.view-panel.is-active .svg-stage');
+            if (!stage) return false;
+            const r = active.getBoundingClientRect();
+            const s = stage.getBoundingClientRect();
+            return r.right >= s.left - 2 && r.left <= s.right + 2;
+          })()`, 1000);
           const escRes = await session.eval(`(() => {
             const panel = document.querySelector('.view-panel.is-active');
             const stage = panel.querySelector('.svg-stage');
@@ -2189,20 +2238,25 @@ export async function verifySequenceDiagram(diagramPath, opts = {}) {
     const idxOpenWithHash = await evalInBrowser(
       absPath,
       `Boolean(document.getElementById('diagram-source-index')?.open)`,
-      { browserPath: opts.browserPath ?? null, hash: '#diagram-source-index' },
+      { host, browserPath: opts.browserPath ?? null, hash: '#diagram-source-index' },
     );
     if (!idxOpenWithHash) {
       allViolations.push({ viewId: 'global', check: 'index-anchor', detail: 'navigating with #diagram-source-index did not auto-open #diagram-source-index' });
     }
 
     // 6. Embedded rpr-* iframe host protocol check
-    const rprErrors = await runEmbeddedHostChecks(absPath, overview.diagramId, opts.browserPath ?? null);
+    const rprErrors = await runEmbeddedHostChecks(absPath, overview.diagramId, host, opts.browserPath ?? null);
     for (const err of rprErrors) {
       allViolations.push({ viewId: 'global', check: 'embedded-rpr', detail: err });
     }
+  };
+  try {
+    const unverified = await withBrowser(opts, check);
+    if (unverified) return unverified;
   } catch (err) {
     const msg = err?.message || String(err);
-    if (msg.includes('browser-not-found') || msg.includes('node-websocket-unavailable')) {
+    if (msg.includes('browser-not-found') || msg.includes('node-websocket-unavailable')
+        || msg === 'browser-crashed' || msg.startsWith('browser-host-') || err.browserLeaseDisconnected) {
       return {
         verdict: 'UNVERIFIED',
         status: 'UNVERIFIED',

@@ -30,6 +30,8 @@ import {
   writeReceiptSafe,
   formatUnverifiedCliReceipt,
   evalInBrowser,
+  withBrowser,
+  pollPageCondition, waitForPageCondition,
 } from './lib/cdp-browser.mjs';
 
 const INSPECT_EXPR = `(async () => {
@@ -292,12 +294,13 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
   const allViolations = [];
   const viewportResults = [];
 
-  try {
+  const check = async host => {
     let observedDiagramId = '';
     for (const vp of viewports) {
       const runtimeErrors = [];
       const res = await evalInBrowser(absPath, null, {
         browserPath: opts.browserPath,
+        host,
         viewport: { width: vp.width, height: vp.height },
         beforeNavigate: async session => {
           session.onEvent('Runtime.exceptionThrown', params => {
@@ -307,7 +310,7 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
         run: async (session, sessionId) => {
           await session.eval(`(async () => {
             if (document.fonts && document.fonts.ready) await document.fonts.ready;
-            await new Promise(r => setTimeout(r, 80));
+            await (${pollPageCondition})(() => document.fonts?.status !== 'loading' && (document.querySelector('.stage-wrap')?.clientWidth ?? 0) > 0, 1000);
           })()`, sessionId, 10000);
           const base = await session.eval(INSPECT_EXPR, sessionId, 15000);
           if (!base || base.error) return base;
@@ -323,7 +326,12 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
           let slowHoverOk = true;
           if (coords) {
             await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: coords.tx, y: coords.ty }, sessionId, 5000);
-            await new Promise(r => setTimeout(r, 60));
+            await waitForPageCondition(session, sessionId, `(() => {
+              const pop = document.querySelector('#class-popover:not([hidden])');
+              const trigger = document.elementsFromPoint(${coords.tx}, ${coords.ty})
+                .find(el => el.matches('.member-row[data-item-key], .entity-head[data-item-key]'));
+              return Boolean(trigger && pop?.getBoundingClientRect().width > 0);
+            })()`, 1000);
             const popGeom = await session.eval(`(() => {
               const pop = document.getElementById('class-popover');
               const panel = pop?.querySelector('.pop-panel') || pop;
@@ -412,7 +420,6 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
         writeFileSync(hostPath, `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0;padding:16px;}iframe{display:block;border:0;}</style></head>
 <body>
-  <iframe id="diag-frame" data-diagram-id="${escAttr(observedDiagramId)}" src="${escAttr(pathToFileURL(absPath).href)}" style="width:960px;height:420px"></iframe>
   <script>
     window.__resizeCount = 0;
     window.__lastClampedHeight = 0;
@@ -433,15 +440,24 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
       }
     });
   </script>
+  <iframe id="diag-frame" data-diagram-id="${escAttr(observedDiagramId)}" src="${escAttr(pathToFileURL(absPath).href)}" style="width:960px;height:420px"></iframe>
 </body></html>`, 'utf8');
         const embRes = await evalInBrowser(hostPath, null, {
           browserPath: opts.browserPath,
+          host,
           viewport: { width: 1200, height: 920 },
           run: async (session, sessionId) => {
             const probeState = async label => await session.eval(`(async () => {
-              const wait = ms => new Promise(r => setTimeout(r, ms));
               const raf = () => new Promise(r => requestAnimationFrame(() => r()));
-              await wait(240);
+              await (${pollPageCondition})(() => {
+                const frame = document.getElementById('diag-frame');
+                const doc = frame?.contentDocument;
+                const shell = doc?.querySelector('.diagram-shell');
+                if (!shell || doc.fonts?.status === 'loading' || window.__resizeCount < 1) return false;
+                const expectedH = Math.max(260, Math.min(2400, Math.ceil(shell.getBoundingClientRect().height)));
+                return Math.abs(expectedH - frame.getBoundingClientRect().height) <= 4
+                  && Math.abs(expectedH - window.__lastClampedHeight) <= 4;
+              }, 1500);
               await raf(); await raf(); await raf();
               const frame = document.getElementById('diag-frame');
               const w = frame?.contentWindow;
@@ -544,6 +560,9 @@ export async function verifyClassDiagramLayout(diagramPath, opts = {}) {
         'Automated layout verification checks horizontal fit, card/pill clearance, embedded iframe sizing/scrollbar hygiene, viewport-bounded popover parity, and focus/Escape behavior in headless Chromium; it does not replace human screenshot inspection of typography, semantics, or dark-theme legibility.',
       ],
     };
+  };
+  try {
+    return await withBrowser(opts, check);
   } catch (err) {
     const knownReasons = new Set(['browser-not-found', 'node-websocket-unavailable']);
     return {

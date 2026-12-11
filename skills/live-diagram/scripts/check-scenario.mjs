@@ -18,10 +18,13 @@ import { pathToFileURL } from 'node:url';
 import { isMainModule } from './lib/is-main.mjs';
 import {
   evalInBrowser,
+  withBrowser,
+  flushFrame,
   formatUnverifiedCliReceipt,
   parseCheckCli,
   sha256File,
   writeReceiptSafe,
+  pollPageCondition, waitForPageCondition,
 } from './lib/cdp-browser.mjs';
 import {
   checkScenarioLayoutGeometry,
@@ -166,6 +169,15 @@ function rederiveSnapshotsFromMeta(meta) {
   return snapshots;
 }
 
+function popoverReady(ownerId, { pinned = false } = {}) {
+  return `(() => {
+    const pop = document.querySelector('#node-popover:not([hidden])');
+    return pop && pop.dataset.ownerId === ${JSON.stringify(ownerId)}
+      && (!${pinned} || pop.dataset.pinned === '1')
+      && pop.getBoundingClientRect().width > 0;
+  })()`;
+}
+
 async function setViewport(session, sessionId, width, height) {
   await session.send('Emulation.setDeviceMetricsOverride', {
     width,
@@ -173,7 +185,7 @@ async function setViewport(session, sessionId, width, height) {
     deviceScaleFactor: 1,
     mobile: width <= 480,
   }, sessionId);
-  await sleep(60);
+  await waitForPageCondition(session, sessionId, `matchMedia('(width: ${width}px) and (height: ${height}px)').matches`, 1000);
 }
 
 async function dispatchMouseMove(session, sessionId, x, y) {
@@ -552,10 +564,10 @@ function buildSharedGeometryFromExtracted(raw, meta) {
   };
 }
 
-async function runNoJsCheck(absPath, meta, browserPath) {
+async function runNoJsCheck(absPath, meta, host, browserPath) {
   const errors = [];
   const res = await evalInBrowser(absPath, null, {
-    browserPath,
+    host, browserPath,
     viewport: { width: 1280, height: 900 },
     beforeNavigate: async (session, sessionId) => {
       await session.send('Emulation.setScriptExecutionDisabled', { value: true }, sessionId);
@@ -674,7 +686,7 @@ async function runNoJsCheck(absPath, meta, browserPath) {
   return errors;
 }
 
-async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
+async function runEmbeddedHostChecks(absPath, expectedDiagramId, host, browserPath) {
   const hostDir = mkdtempSync(join(tmpdir(), 'live-diagram-scen-host-'));
   const hostHtmlPath = join(hostDir, 'host.html');
   const diagramUrl = pathToFileURL(absPath).href;
@@ -690,15 +702,14 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
   </style>
 </head>
 <body>
-  <div id="wrap"><iframe id="scen-frame" src="${diagramUrl}"></iframe></div>
   <script>
     window.__expectedDiagramId = ${JSON.stringify(expectedDiagramId)};
     window.__validEvents = [];
     window.__rejectedWrongId = 0;
     window.__rejectedWrongSrc = 0;
     window.__appliedHeight = 600;
-    const frame = document.getElementById('scen-frame');
     window.addEventListener('message', (ev) => {
+      const frame = document.getElementById('scen-frame');
       const d = ev.data;
       if (!d || typeof d !== 'object') return;
       if (d.type !== 'rpr-diagram-ready' && d.type !== 'rpr-diagram-resize') return;
@@ -717,13 +728,14 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
       window.__validEvents.push({ type: d.type, diagramId: d.diagramId, height: d.height ?? null, ts: performance.now() });
     });
   </script>
+  <div id="wrap"><iframe id="scen-frame" src="${diagramUrl}"></iframe></div>
 </body>
 </html>`;
   writeFileSync(hostHtmlPath, hostHtml, 'utf8');
 
   try {
     return await evalInBrowser(hostHtmlPath, null, {
-      browserPath,
+      host, browserPath,
       viewport: { width: 1200, height: 1000 },
       beforeNavigate: async (session, sessionId) => {
         await session.send('Emulation.setEmulatedMedia', {
@@ -732,12 +744,9 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
       },
       run: async (session, sessionId) => {
         const errors = [];
-        let events = [];
-        for (let t = 0; t < 30; t += 1) {
-          events = await session.eval('window.__validEvents', sessionId);
-          if (events.some(e => e.type === 'rpr-diagram-ready') && events.some(e => e.type === 'rpr-diagram-resize')) break;
-          await sleep(60);
-        }
+        await waitForPageCondition(session, sessionId, `window.__validEvents.some(e => e.type === 'rpr-diagram-ready')
+          && window.__validEvents.some(e => e.type === 'rpr-diagram-resize')`, 1800);
+        const events = await session.eval('window.__validEvents', sessionId);
         if (!events.some(e => e.type === 'rpr-diagram-ready')) {
           errors.push('missing valid rpr-diagram-ready from expected source & diagramId');
         }
@@ -772,7 +781,7 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
           const doc = frame.contentDocument;
           const standaloneBtnVisible = getComputedStyle(doc.getElementById('toggle-theme')).display !== 'none';
           frame.contentWindow.postMessage({ type: 'rpr-theme-change', theme: 'dark' }, '*');
-          await new Promise(r => setTimeout(r, 60));
+          await (${pollPageCondition})(() => doc.documentElement.dataset.theme === 'dark', 1000);
           const themeFromParent = doc.documentElement.getAttribute('data-theme');
           const playingAfterTheme = doc.documentElement.getAttribute('data-playing');
 
@@ -783,7 +792,7 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
           const indexOpenBeforeAudit = Boolean(doc.getElementById('diagram-source-index')?.open);
           const heightBeforeAudit = window.__appliedHeight;
           frame.contentWindow.postMessage({ type: 'rpr-view-change', view: 'audit' }, '*');
-          await new Promise(r => setTimeout(r, 80));
+          await (${pollPageCondition})(() => doc.documentElement.dataset.view === 'audit' && Boolean(doc.getElementById('diagram-source-index')?.open) === indexOpenBeforeAudit && window.__appliedHeight === heightBeforeAudit, 1000);
           const viewAfterAudit = doc.documentElement.getAttribute('data-view');
           const indexOpenInAudit = Boolean(doc.getElementById('diagram-source-index')?.open);
           const heightInAudit = window.__appliedHeight;
@@ -791,7 +800,7 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
 
           frame.contentWindow.postMessage({ type: 'rpr-theme-change', theme: 'light' }, '*');
           frame.contentWindow.postMessage({ type: 'rpr-view-change', view: 'read' }, '*');
-          await new Promise(r => setTimeout(r, 80));
+          await (${pollPageCondition})(() => doc.documentElement.dataset.theme === 'light' && doc.documentElement.dataset.view === 'read' && Boolean(doc.getElementById('diagram-source-index')?.open) === indexOpenBeforeAudit && window.__appliedHeight === heightBeforeAudit, 1000);
           const viewAfterRead = doc.documentElement.getAttribute('data-view');
           const indexOpenAfterRead = Boolean(doc.getElementById('diagram-source-index')?.open);
           const heightAfterRead = window.__appliedHeight;
@@ -826,13 +835,15 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
 
         // 960 -> 390 -> 960 height shrink + <=2400px & >2400px scroll branches
         const flushCompositor = async () => {
-          try { await session.send('Page.captureScreenshot', { format: 'png' }, sessionId); } catch {}
+          try { await flushFrame(session, sessionId); } catch {}
         };
         const waitReceiptHost = async (triggerExpr, preSettleMs = 40) => {
           const prevCount = await session.eval(`window.__validEvents.filter(e => e.type === 'rpr-diagram-resize').length`, sessionId);
           await session.eval(triggerExpr, sessionId);
           await flushCompositor();
-          if (preSettleMs > 0) await sleep(preSettleMs);
+          const hasFreshResize = `window.__validEvents.filter(e => e.type === 'rpr-diagram-resize').length > ${prevCount}`;
+          if (preSettleMs > 0) await waitForPageCondition(session, sessionId, hasFreshResize, preSettleMs);
+          // The resize budget is shared across the retries so missing receipts do not multiply the timeout.
           for (let k = 0; k < 20; k += 1) {
             const snap = await session.eval(`(() => {
               const frame = document.getElementById('scen-frame');
@@ -854,7 +865,7 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
             })()`, sessionId);
             if (snap.freshReceipt) return snap;
             if (k === 5 || k === 12) await flushCompositor();
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, hasFreshResize, 75);
           }
           return await session.eval(`(() => {
             const frame = document.getElementById('scen-frame');
@@ -919,7 +930,11 @@ async function runEmbeddedHostChecks(absPath, expectedDiagramId, browserPath) {
           spacer.style.height = '2500px';
           frame.contentDocument.querySelector('.diagram-shell').appendChild(spacer);
         })()`, 40);
-        await sleep(60);
+        await waitForPageCondition(session, sessionId, `(() => {
+          const frame = document.getElementById('scen-frame');
+          const root = frame?.contentDocument?.documentElement;
+          return frame?.contentWindow?.innerHeight === 2400 && root?.scrollHeight > root?.clientHeight;
+        })()`, 1500);
         const tallScroll = await session.eval(`(() => {
           const frame = document.getElementById('scen-frame');
           const docEl = frame.contentDocument.documentElement;
@@ -972,9 +987,9 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
   const allWarnings = [];
   const stepReports = [];
 
-  try {
+  const check = async host => {
     const mainReport = await evalInBrowser(absPath, null, {
-      browserPath: opts.browserPath ?? null,
+      host, browserPath: opts.browserPath ?? null,
       viewport: { width: 1440, height: 900 },
       beforeNavigate: async (session, sessionId) => {
         await session.send('Emulation.setEmulatedMedia', {
@@ -1264,7 +1279,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             for (const el of targets) {
               const ownerId = el.getAttribute('data-owner-id') || el.getAttribute('data-popover-ref');
               el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-              await new Promise(r => setTimeout(r, 10));
+              await (${pollPageCondition})(() => !pop?.hidden && pop?.dataset.ownerId === ownerId, 300);
               const links = (pop && !pop.hidden)
                 ? [...pop.querySelectorAll('a.pop-source-link')].map(a => ({
                     kind: a.classList.contains('cite') ? 'cite' : 'ref',
@@ -1379,13 +1394,13 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
 
           // Popover pin must pause playback
           await session.eval(`document.querySelector('.node-head-trigger')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `document.documentElement.dataset.playing === '0'`, 1000);
           const playingAfterPin = await session.eval(`document.documentElement.getAttribute('data-playing')`, sessionId);
           if (playingAfterPin !== '0') {
             allViolations.push({ stepId: expectedSteps[motionStepIdx].id, check: 'motion-interrupt', detail: 'pinning popover did not pause active playback' });
           }
           await dispatchEscapeKey(session, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden)`, 1000);
         }
 
         // Real timed auto-advance to terminal step + auto-stop at end + restart-from-0 (works for ALL fixtures including 2-step zero-hop-first-step)
@@ -1397,17 +1412,16 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
         let autoAdvancedEnd = false;
         let lastAutoSnap = null;
         const deadline = Date.now() + 4200;
-        while (Date.now() < deadline) {
-          lastAutoSnap = await session.eval(`({
-            idx: Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1'),
-            playing: document.documentElement.getAttribute('data-playing'),
-            pressed: document.getElementById('toggle-motion')?.getAttribute('aria-pressed'),
-          })`, sessionId);
-          if (lastAutoSnap.idx === lastIdx && lastAutoSnap.playing === '0' && lastAutoSnap.pressed === 'false') {
-            autoAdvancedEnd = true;
-            break;
-          }
-          await sleep(100);
+        await waitForPageCondition(session, sessionId, `Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1') === ${lastIdx}
+          && document.documentElement.dataset.playing === '0'
+          && document.getElementById('toggle-motion')?.getAttribute('aria-pressed') === 'false'`, Math.max(0, deadline - Date.now()));
+        lastAutoSnap = await session.eval(`({
+          idx: Number(document.querySelector('.step-jump[aria-pressed="true"]')?.dataset.stepIndex ?? '-1'),
+          playing: document.documentElement.getAttribute('data-playing'),
+          pressed: document.getElementById('toggle-motion')?.getAttribute('aria-pressed'),
+        })`, sessionId);
+        if (lastAutoSnap.idx === lastIdx && lastAutoSnap.playing === '0' && lastAutoSnap.pressed === 'false') {
+          autoAdvancedEnd = true;
         }
         if (!autoAdvancedEnd) {
           allViolations.push({
@@ -1466,7 +1480,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
         await session.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
         }, sessionId);
-        await sleep(60);
+        await waitForPageCondition(session, sessionId, `matchMedia('(prefers-reduced-motion: no-preference)').matches`, 1000);
 
         // Test visibilitychange hidden stops playback
         await session.eval(`document.querySelector('.step-jump[data-step-index="0"]')?.click()`, sessionId);
@@ -1529,7 +1543,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           })()`, sessionId);
           if (!pt) continue;
           await dispatchMouseMove(session, sessionId, pt.cx, pt.cy);
-          await sleep(160);
+          await waitForPageCondition(session, sessionId, popoverReady(tr.ownerId), 1000);
           const popHover = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             if (!p || p.hidden) return { open: false };
@@ -1549,7 +1563,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           }
 
           await dispatchMouseClick(session, sessionId, pt.cx, pt.cy);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, popoverReady(tr.ownerId, { pinned: true }), 1000);
           await dispatchMouseMove(session, sessionId, 8, 8);
           await sleep(220);
           const popPinned = await session.eval(`(() => { const p = document.getElementById('node-popover'); return Boolean(p && !p.hidden && p.dataset.pinned === '1'); })()`, sessionId);
@@ -1558,7 +1572,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           }
 
           await dispatchEscapeKey(session, sessionId);
-          await sleep(60);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && (document.activeElement?.dataset.ownerId ?? document.activeElement?.dataset.popoverRef) === ${JSON.stringify(tr.ownerId)}`, 1000);
           const afterEsc = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             const a = document.activeElement;
@@ -1577,7 +1591,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           }
           await dispatchMouseMove(session, sessionId, 4, 4);
           await session.eval(`document.activeElement?.blur?.()`, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
         }
 
         // 6b. Cross-step keyboard transition on pinned message capsule:
@@ -1607,7 +1621,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           await waitRaf2(session, sessionId);
           await session.eval(`document.querySelector('g.edge-group[data-edge-id="' + ${JSON.stringify(reuseTransition.edgeId)} + '"] .msg-capsule')?.focus()`, sessionId);
           await dispatchEnterKey(session, sessionId);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, popoverReady(reuseTransition.curHop.ownerId, { pinned: true }), 1000);
           await dispatchArrowRightKey(session, sessionId);
           await waitRaf2(session, sessionId);
           const afterReuse = await session.eval(`(() => {
@@ -1684,7 +1698,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             }
           }
           await dispatchEscapeKey(session, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden)`, 1000);
 
           // If current hop owner has source links, verify Enter -> Tab (focus on link) -> ArrowRight preserves focus inside refreshed link (or active capsule if next has no links), never BODY
           const curHasLinks = (expectedLinksByOwner[reuseTransition.curHop.ownerId] ?? []).length > 0;
@@ -1694,9 +1708,9 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             await waitRaf2(session, sessionId);
             await session.eval(`document.querySelector('g.edge-group[data-edge-id="' + ${JSON.stringify(reuseTransition.edgeId)} + '"] .msg-capsule')?.focus()`, sessionId);
             await dispatchEnterKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, popoverReady(reuseTransition.curHop.ownerId, { pinned: true }), 1000);
             await dispatchTabKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `Boolean(document.activeElement?.matches('#node-popover a.pop-source-link'))`, 1000);
             const focusedLinkBefore = await session.eval(`Boolean(document.activeElement?.classList?.contains('pop-source-link'))`, sessionId);
             if (!focusedLinkBefore) {
               allViolations.push({
@@ -1728,7 +1742,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
               }
             }
             await dispatchEscapeKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden)`, 1000);
           }
         }
 
@@ -1738,7 +1752,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           await waitRaf2(session, sessionId);
           await session.eval(`document.querySelector('g.edge-group[data-edge-id="' + ${JSON.stringify(deactivateTransition.edgeId)} + '"] .msg-capsule')?.focus()`, sessionId);
           await dispatchEnterKey(session, sessionId);
-          await sleep(50);
+          await waitForPageCondition(session, sessionId, popoverReady(deactivateTransition.curHop.ownerId, { pinned: true }), 1000);
           await dispatchArrowRightKey(session, sessionId);
           await waitRaf2(session, sessionId);
           const afterDeact = await session.eval(`(() => {
@@ -1765,9 +1779,9 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
           await waitRaf2(session, sessionId);
           await session.eval(`document.querySelector('g.edge-group[data-edge-id="' + ${JSON.stringify(deactivateTransition.edgeId)} + '"] .msg-capsule')?.focus()`, sessionId);
           await dispatchEnterKey(session, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, popoverReady(deactivateTransition.curHop.ownerId, { pinned: true }), 1000);
           await dispatchEscapeKey(session, sessionId);
-          await sleep(40);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && (document.activeElement?.dataset.ownerId ?? document.activeElement?.dataset.popoverRef) === ${JSON.stringify(deactivateTransition.curHop.ownerId)}`, 1000);
           await dispatchArrowRightKey(session, sessionId);
           await waitRaf2(session, sessionId);
           const afterClosedDeact = await session.eval(`(() => {
@@ -1788,12 +1802,17 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             });
           }
           await session.eval(`document.activeElement?.blur?.()`, sessionId);
-          await sleep(30);
+          await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
         }
 
         // 7. Narrow viewport (390x844): no page overflow, minReadableWidth, scroll hint, card invariance, Escape scroll-back
         await setViewport(session, sessionId, 390, 844);
-        await sleep(80);
+        await waitForPageCondition(session, sessionId, `(() => {
+          const stage = document.getElementById('scenario-svg-stage');
+          const panel = document.getElementById('stage-panel');
+          return stage?.clientWidth > 0 && document.fonts?.status !== 'loading'
+            && panel?.dataset.scrollable === String(Number(stage.scrollWidth - stage.clientWidth > 4));
+        })()`, 1000);
         const narrowInfo = await session.eval(`(() => {
           const docOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
           const stage = document.getElementById('scenario-svg-stage');
@@ -1837,7 +1856,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             el.focus();
           })()`, sessionId);
           await dispatchEnterKey(session, sessionId);
-          await sleep(70);
+          await waitForPageCondition(session, sessionId, popoverReady(narrowInfo.targetOwner), 1000);
           const narrowPop = await session.eval(`(() => {
             const p = document.getElementById('node-popover');
             const r = p ? p.getBoundingClientRect() : null;
@@ -1849,7 +1868,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
 
           if (narrowInfo.targetHasLinks && narrowPop.open) {
             await dispatchTabKey(session, sessionId);
-            await sleep(40);
+            await waitForPageCondition(session, sessionId, `Boolean(document.activeElement?.matches('#node-popover a.pop-source-link'))`, 1000);
             const tabOk = await session.eval(`(() => {
               const p = document.getElementById('node-popover');
               const a = document.activeElement;
@@ -1879,7 +1898,16 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
             })()`, sessionId);
           }
           await dispatchEscapeKey(session, sessionId);
-          await sleep(80);
+          await waitForPageCondition(session, sessionId, `(() => {
+            const active = document.activeElement;
+            if (!document.getElementById('node-popover')?.hidden || active?.dataset.ownerId !== ${JSON.stringify(narrowInfo.targetOwner)}) return false;
+            if (!${forcedOff}) return true;
+            const stage = document.querySelector('#scenario-svg-stage');
+            if (!stage) return false;
+            const r = active.getBoundingClientRect();
+            const s = stage.getBoundingClientRect();
+            return r.right >= s.left - 2 && r.left <= s.right + 2;
+          })()`, 1000);
           const narrowEsc = await session.eval(`(() => {
             const stage = document.getElementById('scenario-svg-stage');
             const sr = stage.getBoundingClientRect();
@@ -1931,7 +1959,7 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
     }
 
     // 8. No-JS mode verification
-    const noJsErrors = await runNoJsCheck(absPath, mainReport.meta, opts.browserPath ?? null);
+    const noJsErrors = await runNoJsCheck(absPath, mainReport.meta, host, opts.browserPath ?? null);
     for (const err of noJsErrors) {
       allViolations.push({ stepId: 'no-js', check: 'no-js', detail: err });
     }
@@ -1940,20 +1968,25 @@ export async function verifyScenarioDiagram(diagramPath, opts = {}) {
     const idxOpenWithHash = await evalInBrowser(
       absPath,
       `Boolean(document.getElementById('diagram-source-index')?.open)`,
-      { browserPath: opts.browserPath ?? null, hash: '#diagram-source-index' },
+      { host, browserPath: opts.browserPath ?? null, hash: '#diagram-source-index' },
     );
     if (!idxOpenWithHash) {
       allViolations.push({ stepId: 'global', check: 'index-anchor', detail: 'navigating with #diagram-source-index did not open #diagram-source-index' });
     }
 
     // 10. Embedded rpr-* iframe host protocol verification
-    const rprErrors = await runEmbeddedHostChecks(absPath, overview.diagramId, opts.browserPath ?? null);
+    const rprErrors = await runEmbeddedHostChecks(absPath, overview.diagramId, host, opts.browserPath ?? null);
     for (const err of rprErrors) {
       allViolations.push({ stepId: 'embedded', check: 'embedded-rpr', detail: err });
     }
+  };
+  try {
+    const unverified = await withBrowser(opts, check);
+    if (unverified) return unverified;
   } catch (err) {
     const msg = err?.message || String(err);
-    if (msg.includes('browser-not-found') || msg.includes('node-websocket-unavailable')) {
+    if (msg.includes('browser-not-found') || msg.includes('node-websocket-unavailable')
+        || msg === 'browser-crashed' || msg.startsWith('browser-host-') || err.browserLeaseDisconnected) {
       return {
         verdict: 'UNVERIFIED',
         status: 'UNVERIFIED',

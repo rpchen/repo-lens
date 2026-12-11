@@ -222,6 +222,23 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+// Poll in the page so a short condition does not need repeated CDP round trips.
+async function pollPageCondition(test, timeoutMs) {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    if (test()) return true;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    await new Promise(resolve => setTimeout(resolve, Math.min(12, remaining)));
+  }
+}
+
+// A condition timeout is an observation, not a browser failure. The next
+// DOM sample still goes through the caller's original assertions.
+function waitForPageCondition(session, sessionId, expression, timeoutMs) {
+  return session.eval('(' + pollPageCondition.toString() + ')(() => (' + expression + '), ' + timeoutMs + ')', sessionId);
+}
+
 function emitReceiptAndExit(receipt, code, outPath, guardPaths, writeReceiptSafe, isSameFileIdentityFn) {
   if (outPath) {
     for (const gp of guardPaths) {
@@ -639,8 +656,14 @@ async function runInIsolatedTab(session, opts, fn) {
     const navUrl = pathToFileURL(resolve(opts.urlPath)).href;
     const loaded = session.waitForEvent('Page.loadEventFired', timeoutMs);
     await Promise.all([loaded, session.send('Page.navigate', { url: navUrl }, sessionId, timeoutMs)]);
-    await sleep(60);
-    await Promise.allSettled(attachTasks);
+    // The load event follows resuming paused child targets. Drain attachments,
+    // including children discovered while their parent is being instrumented.
+    let drained = 0;
+    while (drained < attachTasks.length) {
+      const batch = attachTasks.slice(drained);
+      drained += batch.length;
+      await Promise.allSettled(batch);
+    }
     const out = await fn(session, sessionId);
     await Promise.allSettled(attachTasks);
     return {
@@ -662,8 +685,16 @@ async function runInIsolatedTab(session, opts, fn) {
   }
 }
 
+let lastFlushError = null;
+
 async function flushCompositor(session, sessionId) {
-  await session.send('Page.captureScreenshot', { format: 'png' }, sessionId, 6000).catch(() => null);
+  const capture = process.env.LIVE_DIAGRAM_FLUSH_MODE === 'clip-jpeg'
+    ? { format: 'jpeg', clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }
+    : { format: 'png' };
+  await session.send('Page.captureScreenshot', capture, sessionId, 6000).catch(err => {
+    lastFlushError = { message: err?.message || String(err), at: Date.now() };
+    return null;
+  });
 }
 
 function inspectFrameStates(measureStage) {
@@ -787,17 +818,71 @@ function inspectFrameStates(measureStage) {
 const expectedFrameHeight = natural => Math.max(260, Math.min(2400, natural));
 const fittedFrame = f => f?.naturalH > 0 && Math.abs(f.clientH - expectedFrameHeight(f.naturalH)) <= 4;
 
+function waitForReportTheme(s, sid, theme, timeoutMs) {
+  return waitForPageCondition(s, sid, `(() => {
+    const theme = ${JSON.stringify(theme)};
+    const scheme = document.querySelector('meta[name="color-scheme"]')?.content;
+    const effective = scheme === 'dark' || scheme === 'light' ? scheme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    return effective === theme
+      && [...document.querySelectorAll('img[data-light][data-dark]')].every(img => img.complete && img.naturalWidth > 0
+        && img.getAttribute('src') === img.getAttribute('data-' + theme))
+      && [...document.querySelectorAll('iframe[data-diagram-id]')].every(frame => {
+        const root = frame.contentDocument?.documentElement;
+        if (!root) return false;
+        const childTheme = root.dataset.theme
+          || (frame.contentWindow.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        return childTheme === theme;
+      });
+  })()`, timeoutMs);
+}
+
+function waitForReportView(s, sid, view, initialDrawers, timeoutMs) {
+  return waitForPageCondition(s, sid, `(() => {
+    const view = ${JSON.stringify(view)};
+    const drawers = [...document.querySelectorAll('details.drawer')].map(d => d.open);
+    return document.documentElement.dataset.view === view
+      && JSON.stringify(drawers) === JSON.stringify(${JSON.stringify(initialDrawers)})
+      && [...document.querySelectorAll('iframe[data-diagram-id]')].every(frame =>
+        frame.contentDocument?.documentElement?.dataset.view === view);
+  })()`, timeoutMs);
+}
+
+// The geometry probe temporarily changes overflow. Observe without doing
+// that during the wait, so polling does not generate more resize messages.
+function frameReadinessSignal() {
+  const obs = window.__rprObs;
+  return JSON.stringify([obs.messages.length, obs.list().map(frame => {
+    const rect = frame.getBoundingClientRect();
+    const doc = frame.contentDocument;
+    return [obs.visible(frame), rect.width, rect.height, doc?.readyState,
+      doc?.querySelector('.diagram-shell')?.offsetHeight, doc?.getElementById('diagram-source-index')?.open];
+  })]);
+}
+
 /** Retain all mounted instances, but wait for geometry only on currently visible frames. */
 async function waitAllIframesSettled(session, sessionId, maxWaitMs = 5000, measureStage = false, accept = () => true) {
   const deadline = Date.now() + maxWaitMs;
+  const signal = '(' + frameReadinessSignal.toString() + ')()';
   let snap = [];
+  let shouldFlush = true;
+  let lastFlushAt = 0;
   do {
-    await flushCompositor(session, sessionId);
-    snap = await session.eval('(' + inspectFrameStates.toString() + ')(' + measureStage + ')', sessionId, 6000);
+    if (shouldFlush) {
+      await flushCompositor(session, sessionId);
+      lastFlushAt = Date.now();
+    }
+    const sample = await session.eval('({ signal: ' + signal + ', frames: (' + inspectFrameStates.toString() + ')(' + measureStage + ') })', sessionId, 6000);
+    snap = sample.frames;
     const settled = snap.every(f => !f.visible || f.hasSrcdoc || !f.srcAttr
       || (f.readyState === 'complete' && f.hasShell && f.readyCount > 0 && f.resizeCount > 0 && fittedFrame(f)));
     if (settled && accept(snap)) return snap;
-    await sleep(120);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    // Wake on frame-state changes and refresh static frames periodically.
+    const waitMs = Math.min(remaining, shouldFlush ? 120 : 500);
+    const changed = await waitForPageCondition(session, sessionId, signal + ' !== ' + JSON.stringify(sample.signal), waitMs);
+    const now = Date.now();
+    shouldFlush = Boolean(changed) || now - lastFlushAt >= 1000 || deadline - now <= 250;
   } while (Date.now() < deadline);
   return snap;
 }
@@ -805,7 +890,7 @@ async function waitAllIframesSettled(session, sessionId, maxWaitMs = 5000, measu
 function verifyTelemetry(telemetry, viewportLabel, telemetrySummary) {
   telemetrySummary.push({ viewport: viewportLabel, ...telemetry });
   if (telemetry.failedTargetAttachments.length > 0) {
-    return { unverifiedReason: 'subtarget-instrumentation-incomplete', detail: JSON.stringify(telemetry.failedTargetAttachments) };
+    return { reason: 'subtarget-instrumentation-incomplete', detail: JSON.stringify(telemetry.failedTargetAttachments) };
   }
   for (const net of telemetry.externalAttempts) {
     violations.push({
@@ -972,7 +1057,10 @@ async function verifyTallScrollInTab(s, sid, frames) {
     let wheelMoved = false;
     if (pt) {
       await s.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: pt.x, y: pt.y, deltaX: 0, deltaY: 600 }, sid);
-      await sleep(80);
+      await waitForPageCondition(s, sid, `(() => {
+        const doc = window.__rprObs.find(${JSON.stringify(f.instanceKey)})?.contentDocument;
+        return (doc?.scrollingElement || doc?.documentElement)?.scrollTop > 0;
+      })()`, 1000);
       wheelMoved = await s.eval(`(() => {
         const fr = window.__rprObs.find(${JSON.stringify(f.instanceKey)});
         const doc = fr?.contentDocument;
@@ -1114,7 +1202,10 @@ async function exerciseDrawersToggle(s, sid, drawerInitial, framesInitial, onExp
   }))()`, sid);
   const click = async open => {
     await s.eval("document.getElementById('toggle-drawers')?.click()", sid);
-    await sleep(80);
+    await waitForPageCondition(s, sid, `(() => {
+      const drawers = [...document.querySelectorAll('details.drawer')];
+      return drawers.length === ${drawerInitial.length} && drawers.every(d => d.open === ${open});
+    })()`, 1000);
     if (!linked) return true;
     const matches = frames => frames.every(frame => !frame.hasIndex || (open && !frame.visible)
       || (frame.indexOpen === open && (!frame.visible || fittedFrame(frame))));
@@ -1140,7 +1231,13 @@ async function exerciseDrawersToggle(s, sid, drawerInitial, framesInitial, onExp
       }
       return drawers.length === initial.length && drawers.every((d, i) => d.open === initial[i]);
     })()`, sid);
-    await sleep(80);
+    await waitForPageCondition(s, sid, `(() => {
+      const drawers = [...document.querySelectorAll('details.drawer')];
+      const initial = ${JSON.stringify(drawerInitial)};
+      return drawers.length === initial.length && drawers.every((d, i) => d.open === initial[i])
+        && ${JSON.stringify(linked ? initialIndexes : [])}.every(({ instanceKey, indexOpen }) =>
+          window.__rprObs.find(instanceKey)?.contentDocument?.getElementById('diagram-source-index')?.open === indexOpen);
+    })()`, 1000);
     if (linked) {
       const indexesRestored = frames => initialIndexes.every(initial => {
         const frame = frames.find(candidate => candidate.instanceKey === initial.instanceKey);
@@ -1359,8 +1456,12 @@ async function exerciseEmbeddedPhases(s, sid, drawerInitial, desktop) {
 }
 
 const profileDir = mkdtempSync(join(tmpdir(), 'rpr-browser-check-'));
+let launched = null;
 let child = null;
 let session = null;
+let exitBeforeTeardown = null;
+let wsClose = null;
+let teardownInfo;
 const telemetrySummary = [];
 const seenInteractiveIds = new Map();
 const seenPreviewsByKey = new Map();
@@ -1372,7 +1473,7 @@ const scenarioChecks = { embedded: [], standaloneNoJs: [], playback: [] };
 let abortOutcome = null;
 
 try {
-  const launched = await launchBrowser(browserExe, profileDir, 15000);
+  launched = await launchBrowser(browserExe, profileDir, 15000);
   child = launched.child;
   session = new CdpSession(launched.browserWsUrl);
   await session.connect(10000);
@@ -1429,7 +1530,7 @@ try {
       const hasThemeBtn = await s.eval(`Boolean(document.getElementById('toggle-theme'))`, sid);
       if (hasThemeBtn) {
         await s.eval(`document.getElementById('toggle-theme').click()`, sid);
-        await sleep(160);
+        await waitForReportTheme(s, sid, baseState.effectiveTheme === 'dark' ? 'light' : 'dark', 1000);
         await flushCompositor(s, sid);
         await capturePlayback('theme-toggled');
         const toggled = await s.eval(`(() => {
@@ -1454,7 +1555,7 @@ try {
           return { scheme, effective, imgs, frames };
         })()`, sid);
         await s.eval(`document.getElementById('toggle-theme').click()`, sid);
-        await sleep(120);
+        await waitForReportTheme(s, sid, baseState.effectiveTheme, 1000);
         await capturePlayback('theme-restored');
         themeSync = { hasBtn: true, ...toggled };
       }
@@ -1465,7 +1566,7 @@ try {
       if (hasViewBtn) {
         const beforeDrawers = await s.eval(`[...document.querySelectorAll('details.drawer')].map(d => d.open)`, sid);
         await s.eval(`document.getElementById('toggle-view').click()`, sid);
-        await sleep(80);
+        await waitForReportView(s, sid, 'audit', beforeDrawers, 1000);
         await capturePlayback('audit');
         const auditSnap = await s.eval(`(() => ({
           view: document.documentElement.dataset.view ?? null,
@@ -1477,7 +1578,7 @@ try {
           })),
         }))()`, sid);
         await s.eval(`document.getElementById('toggle-view').click()`, sid);
-        await sleep(80);
+        await waitForReportView(s, sid, 'read', beforeDrawers, 1000);
         const restored = await s.eval(`(() => ({
           view: document.documentElement.dataset.view ?? 'read',
           frames: [...document.querySelectorAll('iframe[data-diagram-id]')].map(f => ({
@@ -1532,13 +1633,13 @@ try {
         })()`, sid);
         await s.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sid);
         await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sid);
-        await sleep(60);
+        await waitForPageCondition(s, sid, `Boolean(document.getElementById('cite-tooltip')?.hidden)`, 1000);
         const closedOnEsc = await s.eval(`Boolean(document.getElementById('cite-tooltip')?.hidden)`, sid);
 
         // Phase B: Neutral reset before mouse hover bridge (clears focusedCite & pointer suppression)
         await s.eval(`document.activeElement?.blur?.()`, sid);
         await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }, sid);
-        await sleep(280);
+        await waitForPageCondition(s, sid, `Boolean(document.getElementById('cite-tooltip')?.hidden) && !document.activeElement?.matches('a.cite, a.cite:hover') && !document.querySelector('a.cite:hover')`, 1000);
         const resetState = await s.eval(`({
           focusCleared: !document.activeElement || !document.activeElement.matches?.('a.cite'),
           tipHidden: Boolean(document.getElementById('cite-tooltip')?.hidden),
@@ -1551,9 +1652,16 @@ try {
           const r = el.getBoundingClientRect();
           return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2), top: r.top, bottom: r.bottom };
         })()`, sid);
-        await sleep(30);
+        await waitForPageCondition(s, sid, `(() => {
+          const rect = document.querySelector('a.cite[data-rpr-probe-cite="1"]')?.getBoundingClientRect();
+          return rect && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+            && Math.abs(rect.top - ${pt.top}) < 1 && Math.abs(rect.bottom - ${pt.bottom}) < 1;
+        })()`, 1000);
         await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.cx, y: pt.cy }, sid);
-        await sleep(80);
+        await waitForPageCondition(s, sid, `(() => {
+          const tip = document.querySelector('#cite-tooltip:not([hidden])');
+          return tip?.getBoundingClientRect().width > 0 && Boolean(document.querySelector('a.cite[data-rpr-probe-cite="1"]:hover'));
+        })()`, 1000);
         const tipBox = await s.eval(`(() => {
           const tip = document.getElementById('cite-tooltip');
           if (!tip || tip.hidden) return null;
@@ -1589,15 +1697,19 @@ try {
         let bottomActive = null;
         if (tocInfo.scrollable) {
           await s.eval(`window.scrollTo({ top: 0, left: 0, behavior: 'instant' })`, sid);
-          await sleep(60);
+          await waitForPageCondition(s, sid, `scrollY <= 1 && document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') === ${JSON.stringify(tocInfo.firstHref)}`, 1000);
           await s.eval(`window.scrollTo({ top: document.documentElement.scrollHeight, left: 0, behavior: 'instant' })`, sid);
-          await sleep(120);
+          await waitForPageCondition(s, sid, `document.documentElement.scrollHeight - innerHeight - scrollY <= 2 && document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') === ${JSON.stringify(tocInfo.lastHref)}`, 1000);
           bottomActive = await s.eval(`document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') ?? null`, sid);
         }
         await s.eval(`window.scrollTo({ top: 0, left: 0, behavior: 'instant' })`, sid);
-        await sleep(60);
+        await waitForPageCondition(s, sid, `scrollY <= 1 && document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') === ${JSON.stringify(tocInfo.firstHref)}`, 1000);
         await s.eval(`[...document.querySelectorAll('nav.map a[href^="#"]')].find(a => a.getAttribute('href') === ${JSON.stringify(tocInfo.lastHref)})?.click()`, sid);
-        await sleep(160);
+        await waitForPageCondition(s, sid, `(() => {
+          const href = ${JSON.stringify(tocInfo.lastHref)};
+          if (document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') !== href) return false;
+          return location.hash === href;
+        })()`, 1000);
         const clickActive = await s.eval(`document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') ?? null`, sid);
         await s.eval(`window.scrollTo({ top: 0, left: 0, behavior: 'instant' })`, sid);
         tocCheck = {
@@ -1946,6 +2058,8 @@ try {
   }
 } catch (err) {
   if (!child && err?.child) child = err.child;
+  exitBeforeTeardown = { code: child?.exitCode ?? null, signal: child?.signalCode ?? null };
+  wsClose = session?.lastClose ?? null;
   abortOutcome = {
     status: 'UNVERIFIED',
     reason: 'cdp-browser-runtime-failure',
@@ -1954,11 +2068,31 @@ try {
     violations,
   };
 } finally {
-  await terminateBrowserAndCleanProfile(child, session, profileDir);
+  teardownInfo = await terminateBrowserAndCleanProfile(child, session, profileDir);
   try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
 }
 
 if (abortOutcome) {
+  if (abortOutcome.reason === 'cdp-browser-runtime-failure' && (launched || child)) {
+    const { exitCode: code, signalCode: signal, exited, exitedBeforeKill, killUsed, taskkillUsed } = teardownInfo;
+    const runtimeDiagnostics = {
+      exitBeforeTeardown,
+      teardownExit: {
+        code,
+        ...(code < 0 || code > 0xffff ? { codeHex: `0x${(code >>> 0).toString(16).padStart(8, '0')}` } : {}),
+        signal,
+        exited,
+        exitedBeforeKill,
+        killUsed,
+        taskkillUsed,
+      },
+      wsClose,
+      lastFlushError,
+      browserStderrTail: launched?.getStderrTail?.().slice(-2000).trim() || null,
+    };
+    abortOutcome.detail += `\nRuntime diagnostics: ${JSON.stringify(runtimeDiagnostics)}`;
+    abortOutcome.runtimeDiagnostics = runtimeDiagnostics;
+  }
   emitReceiptAndExit(abortOutcome, 2, args.outPath, guardPaths, writeReceiptSafe, isSameFileIdentity);
 }
 
