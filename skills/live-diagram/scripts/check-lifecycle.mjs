@@ -1049,26 +1049,46 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
     })()`, sessionId, 5000);
     await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
 
-    async function observeSweep(run) {
+    const previewAOpen = `Boolean(document.querySelector('#node-popover:not([hidden])')) && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')?.getAttribute('aria-expanded') === 'true'`;
+
+    async function resetSweep() {
+      await session.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.activeElement?.blur?.();`, sessionId, 5000);
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
+      return waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
+    }
+
+    async function observeSweep(enteredKey, run) {
+      const maxDwellMs = 75;
+      const maxAttempts = 3;
       const finishSweep = () => session.eval(`(() => {
         const finish = globalThis.__ldLifecycleSweep;
         delete globalThis.__ldLifecycleSweep;
         return finish?.();
       })()`, sessionId, 5000);
-      try {
-        await run();
-      } catch (error) {
-        // A disconnected session can also reject cleanup. Preserve the first error.
-        await finishSweep().catch(() => {});
-        throw error;
+      for (let attempts = 1; ; attempts++) {
+        try {
+          await run();
+        } catch (error) {
+          // A disconnected session can also reject cleanup. Preserve the first error.
+          await finishSweep().catch(() => {});
+          throw error;
+        }
+        const observation = await finishSweep();
+        const dwellMs = observation?.[enteredKey] && observation.enterAt !== null && observation.leaveAt !== null
+          ? observation.leaveAt - observation.enterAt
+          : null;
+        const stimulusValid = dwellMs !== null && dwellMs >= 0 && dwellMs < maxDwellMs;
+        // Retry only a measured dwell stretched toward the renderer's 90ms debounce.
+        if (!(dwellMs >= maxDwellMs) || attempts === maxAttempts || !await resetSweep()) {
+          return { ...observation, dwellMs, attempts, stimulusValid };
+        }
       }
-      return finishSweep();
     }
 
     // (b) Fast <35ms sweep across A onto blank background -> A aria-expanded stays 'false' throughout
     const boxA2 = await getElementClientCenter(session, sessionId, panelOverview.id, idA);
     if (boxA2) {
-      const sweepObs = await observeSweep(async () => {
+      const sweepObs = await observeSweep('enteredA', async () => {
         await session.eval(`(() => {
           const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
           const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
@@ -1100,7 +1120,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
         await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
         await new Promise(r => setTimeout(r, 120));
       });
-      if (!sweepObs?.enteredA || sweepObs.everExpanded || sweepObs.postExpanded !== 'false') {
+      if (!sweepObs.stimulusValid || !sweepObs.enteredA || sweepObs.everExpanded || sweepObs.postExpanded !== 'false') {
         violations.push({
           viewId,
           check: 'popover-usability',
@@ -1109,10 +1129,10 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       }
 
       // (b2) Active preview on A -> leave A -> fast <35ms sweep across uncovered neighbor B -> exit to blank -> wait 260ms -> MUST close cleanly
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
-      await waitForPageCondition(session, sessionId, `Boolean(document.querySelector('#node-popover:not([hidden])')) && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')?.getAttribute('aria-expanded') === 'true'`, 1000);
       let sweepSetup;
-      const sweepCloseObs = await observeSweep(async () => {
+      const sweepCloseObs = await observeSweep('enteredB', async () => {
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
+        await waitForPageCondition(session, sessionId, previewAOpen, 1000);
         sweepSetup = await session.eval(`(() => {
           const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
           const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
@@ -1164,7 +1184,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
         }
       });
       if (sweepSetup?.targetId) {
-        if (!sweepSetup.openedA || !sweepCloseObs?.enteredB || !sweepCloseObs.hoveredBOnEnter
+        if (!sweepSetup.openedA || !sweepCloseObs.stimulusValid || !sweepCloseObs.enteredB || !sweepCloseObs.hoveredBOnEnter
             || !sweepCloseObs.hidden || sweepCloseObs.aExp !== 'false' || sweepCloseObs.bExp !== 'false') {
           violations.push({
             viewId,
@@ -1176,7 +1196,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
         violations.push({
           viewId,
           check: 'popover-usability',
-          detail: `could not locate uncovered neighbor trigger while preview "${idA}" was open for fast-sweep check`,
+          detail: `could not locate uncovered neighbor trigger while preview "${idA}" was open for fast-sweep check (${JSON.stringify(sweepCloseObs)})`,
         });
       }
     }
@@ -1184,14 +1204,14 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
     // (c) Hover A > 120ms to open preview, then move pointer into #node-popover and wait > 220ms -> stays open
     if (boxA2) {
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 130));
+      const openedA = await waitForPageCondition(session, sessionId, previewAOpen, 800);
       const popCenter = await session.eval(`(() => {
         const pop = document.getElementById('node-popover');
         if (!pop || pop.hidden) return null;
         const r = pop.getBoundingClientRect();
         return { cx: r.left + Math.min(r.width / 2, 40), cy: r.top + Math.min(r.height / 2, 30) };
       })()`, sessionId, 5000);
-      if (!popCenter) {
+      if (!openedA || !popCenter) {
         violations.push({
           viewId,
           check: 'popover-usability',
