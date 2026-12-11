@@ -2635,7 +2635,8 @@ const runSuite = async host => {
           },
           {
             id: 'degraded', title: '降级观测 Degraded', code: 'obs=degraded', summary: '旁路指标零出度',
-            role: 'observation', tone: 'amber', x: 90, y: 430, w: 236, h: 92,
+            // Keep the positive fixture clear of the badge across Windows runner fonts.
+            role: 'observation', tone: 'amber', x: 90, y: 430, w: 244, h: 92,
             popover: { body: '旁路观测状态：无出度但严禁绘制终态双圈。' },
             ...(includeCite ? { citations: [cB] } : {}),
           },
