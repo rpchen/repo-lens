@@ -70,6 +70,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     # Windows is blocking for v1; Linux/macOS font metric baselines start non-blocking.
     continue-on-error: ${{ matrix.os != 'windows-latest' }}
     env:
@@ -88,6 +89,8 @@ jobs:
           python-version: '3.12'
       - name: Verify all 5 bundled gallery diagrams
         shell: bash
+        env:
+          LIVE_DIAGRAM_TRACE_FILE: ${{ runner.temp }}/smoke-cdp.jsonl
         run: |
           for t in flow class lifecycle sequence scenario; do
             echo "=== Checking gallery diagram: $t ==="
@@ -95,8 +98,94 @@ jobs:
           done
       - name: Verify bundled 5-diagram report shell demo
         shell: bash
+        env:
+          LIVE_DIAGRAM_TRACE_FILE: ${{ runner.temp }}/smoke-cdp.jsonl
         run: node ./skills/repo-product-research/scripts/check-report-browser.mjs ./docs/gallery/report-demo.html
-      - name: Run live-diagram CLI & browser integration suite (Windows blocking)
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: node ./skills/live-diagram/scripts/test-live-diagram.mjs
+      - name: Upload smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-smoke-${{ matrix.os }}
+          path: ${{ runner.temp }}/smoke-cdp.jsonl
+          retention-days: 7
+          if-no-files-found: ignore
+
+  browser-regression:
+    name: Browser Regression (${{ matrix.suite }}, ${{ matrix.shard }}/3)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [live, interactive]
+        shard: [1, 2, 3]
+        include:
+          - suite: live
+            script: skills/live-diagram/scripts/test-live-diagram.mjs
+          - suite: interactive
+            script: skills/repo-product-research/scripts/test-interactive-diagrams.mjs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run browser regression shard
+        shell: pwsh
+        env:
+          RESULT_DIR: ${{ runner.temp }}/regression
+          LIVE_DIAGRAM_TRACE_FILE: ${{ runner.temp }}/regression/cdp.jsonl
+          SUITE_SCRIPT: ${{ matrix.script }}
+          SHARD_SPEC: ${{ matrix.shard }}/3
+        run: |
+          New-Item -ItemType Directory -Path $env:RESULT_DIR | Out-Null
+          & node $env:SUITE_SCRIPT --shard $env:SHARD_SPEC > "$env:RESULT_DIR/receipt.json" 2> "$env:RESULT_DIR/stderr.log"
+          $status = $LASTEXITCODE
+          if ($status -ne 0) {
+            Get-Content "$env:RESULT_DIR/stderr.log" -Tail 60
+            exit $status
+          }
+          $receipt = Get-Content -Raw "$env:RESULT_DIR/receipt.json" | ConvertFrom-Json
+          Write-Output "$($receipt.browserVersion): $($receipt.passed)/$($receipt.total) passed"
+      - name: Upload regression receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-${{ matrix.suite }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/regression/receipt.json
+            ${{ runner.temp }}/regression/stderr.log
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload browser trace on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-trace-${{ matrix.suite }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/regression/cdp.jsonl
+          retention-days: 7
+
+  browser-regression-coverage:
+    name: Browser Regression Coverage
+    needs: [browser-smoke, browser-regression]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require smoke and all shard jobs to pass
+        env:
+          SMOKE_RESULT: ${{ needs.browser-smoke.result }}
+          REGRESSION_RESULT: ${{ needs.browser-regression.result }}
+        run: test "$SMOKE_RESULT" = success && test "$REGRESSION_RESULT" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: regression-*
+          path: ${{ runner.temp }}/browser-regression
+      - name: Verify exactly-once coverage and all receipts
+        run: node tests/verify-regression-shards.mjs "$RUNNER_TEMP/browser-regression"
