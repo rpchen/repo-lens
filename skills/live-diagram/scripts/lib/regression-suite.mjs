@@ -93,7 +93,7 @@ export function runProcessAsync(executable, args, options) {
   if (process.platform !== 'win32' || executable !== process.execPath) return run();
   const launchesBrowser = args.some((arg, index) => {
     const script = basename(arg);
-    return script === 'cli.mjs' ? args[index + 1] === 'check'
+    return script === 'cli.mjs' ? ['check', 'check-batch'].includes(args[index + 1])
       : /^check-(flow|class|lifecycle|sequence|scenario|report-browser)\.mjs$/.test(script);
   });
   return launchesBrowser ? withBrowserProcessSlot(run) : run();

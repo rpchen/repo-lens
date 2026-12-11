@@ -1508,6 +1508,8 @@ function buildEmbeddedHostHtml(diagramUrl, diagramId, initialWidth = 960) {
 </html>`;
 }
 
+// The 90 ms popover sweep is sensitive to CPU contention. Keep positive browser
+// regressions serial and serialize lifecycle/sequence checks in check-batch.
 export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
   const absPath = resolve(diagramPath);
   if (!existsSync(absPath)) {

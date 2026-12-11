@@ -49,6 +49,9 @@ node ./scripts/cli.mjs types
      `node <skill-root>/scripts/cli.mjs check  <flow|class|lifecycle|sequence|scenario> <output.html> [--browser <exe>] [--out <receipt.json>]`
    - `render` 退出码：`0` 成功（stdout 输出 JSON 摘要：`flow` / `lifecycle` / `sequence` 含逐视图 `layoutMetrics[]`（含 `width` 与 `minReadableWidth`）及结构化非阻断 `INFO` `advisories[]`；`scenario` 含单对象 `layoutMetrics` 与字符串 `advisories[]`（宽 `> 1360u` 时提示）；`advisories` 均不影响退出码）｜`1` 规格或渲染期几何校验失败｜`2` 参数或文件读写错误。
    - `check` 退出码：`0` `PASS`（`flow` / `lifecycle` 附 `views[].layoutMetrics`、`sequence` 附 `panels[].layoutMetrics`，三者顶层附结构化非阻断 `INFO` `advisories[]`，不影响退出码；`class` / `scenario` 回执不含这两字段）｜`1` `FAIL`（按返回的 `violations[]` 定点修 `spec.json` 后重渲染重检）｜`2` `UNVERIFIED`（无浏览器、字体异常、契约缺失、`--out` 与输入同文件/别名或写盘失败）。
+   - 多图可用 `node <skill-root>/scripts/cli.mjs check-batch --item flow a.html --item sequence b.html [--browser <exe>] [--out <receipt.json>] [--concurrency <1-5>]`，回执按输入顺序保留每张图的检查结果。
+   - 批量退出码优先级为 2（参数、读写或任一项 UNVERIFIED）> 1（至少一项 FAIL）> 0（全 PASS）。
+   - 批量默认最多 3 并发，lifecycle 与 sequence 共用一条串行车道。设置 `LIVE_DIAGRAM_HOST=cold` 可改为逐图启动并串行检查。
    - **禁止手工修改渲染后的 HTML 补脚本或坐标**；任何调整一律回改 `<spec.json>` 重新 `render` ＋ `check`。
 4. **目检后交付**：在浏览器实看明暗双主题与目标视口宽度（独立全屏 / 嵌入窄宽），确认中文排版清晰、浮窗与枚举/链接正确后再向用户交付 HTML 路径。
 
