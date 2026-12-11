@@ -34,8 +34,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # Windows is blocking for v1; Linux/macOS start non-blocking while cross-OS baselines stabilize.
-    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    # All three OS runners are blocking after 3 consecutive green cross-OS CI runs.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -71,8 +70,7 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
-    # Windows is blocking for v1; Linux/macOS font metric baselines start non-blocking.
-    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    # All three OS runners are blocking after 3 consecutive green cross-OS CI runs.
     env:
       # On GitHub ubuntu-latest, /usr/bin/chromium is a Snap wrapper that crashes headless; use preinstalled Google Chrome.
       LIVE_DIAGRAM_BROWSER_PATH: ${{ matrix.os == 'ubuntu-latest' && '/usr/bin/google-chrome' || '' }}
