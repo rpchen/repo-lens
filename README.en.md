@@ -27,7 +27,7 @@ GitHub does not execute interactive HTML inline. Explore the **[Live GitHub Page
 
 | Path | Role & Capabilities | Standalone? |
 |---|---|---|
-| [`skills/live-diagram/`](./skills/live-diagram/) | **Zero-dependency single-file offline interactive HTML diagram engine** (`v1.6.1`, `contractVersion: 1.0.0`): renders & verifies 5 diagram types (`flow`, `class`, `lifecycle`, `sequence`, `scenario`) with headless Chromium geometry/collision/responsive checks and a `cli.mjs --version` contract handshake | Yes |
+| [`skills/live-diagram/`](./skills/live-diagram/) | **Zero-dependency single-file offline interactive HTML diagram engine** (`v1.7.0`, `contractVersion: 1.0.0`): renders & verifies 5 diagram types (`flow`, `class`, `lifecycle`, `sequence`, `scenario`) with headless Chromium geometry/collision/responsive checks and a `cli.mjs --version` contract handshake | Yes |
 | [`skills/repo-product-research/`](./skills/repo-product-research/) | **Evidence-based repository product research & offline HTML report workflow** (`v10.7.0`): staged source reading, inline standalone review/acceptance guardrails, fixed-commit `v3` citation auditing, and dual-viewport browser verification | Depends on `live-diagram` (install both together) |
 | [`rules/agent-workflow.md`](./rules/agent-workflow.md) | **Optional cross-tool AI agent collaboration rule**: read-only review boundaries, 3-round convergence breakers, tiered disagreement handling, and verification integrity. Portable setup templates in [`rules/README.md`](./rules/README.md) | Optional reference |
 

@@ -33,7 +33,7 @@
 
 | 资产路径 | 定位与核心能力 | 独立使用 |
 |---|---|---|
-| [`skills/live-diagram/`](./skills/live-diagram/) | **零依赖单文件离线交互图引擎**（`v1.6.1`，`contractVersion: 1.0.0`）：支持 **5 类图型**（`flow` 动态架构流 / `class` 双语实体类图 / `lifecycle` 状态机 / `sequence` 严格时序 / `scenario` 场景推演），内置无头 Chromium 几何/防碰撞/窄屏/无 JS 验收与 `cli.mjs --version` 契约握手 | 可完全独立安装使用 |
+| [`skills/live-diagram/`](./skills/live-diagram/) | **零依赖单文件离线交互图引擎**（`v1.7.0`，`contractVersion: 1.0.0`）：支持 **5 类图型**（`flow` 动态架构流 / `class` 双语实体类图 / `lifecycle` 状态机 / `sequence` 严格时序 / `scenario` 场景推演），内置无头 Chromium 几何/防碰撞/窄屏/无 JS 验收与 `cli.mjs --version` 契约握手 | 可完全独立安装使用 |
 | [`skills/repo-product-research/`](./skills/repo-product-research/) | **源码产品深度调研与离线 HTML 报告工作流**（`v10.7.0`）：按「顺 → 深 → 真」三关、四阶段按需加载、内联独立只读双审兜底条款、`v3` 固定提交源码引用审计及双视口浏览器机械验收产出离线阅读包 | 依赖同仓 `live-diagram`（推荐同步双装） |
 | [`rules/agent-workflow.md`](./rules/agent-workflow.md) | **可选跨工具 Agent 通用协作规范**：涵盖主从分层、只读审核边界、3 轮收敛熔断、第 1–4 级分歧处置与验证诚信；跨平台薄指针接入模板见 [`rules/README.md`](./rules/README.md) | 可选参考范本（不装也可完整使用两项技能） |
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const shardCount = 3;
 const suites = [
-  { id: 'live', results: 58, geometry: 68, script: '../skills/live-diagram/scripts/test-live-diagram.mjs' },
+  { id: 'live', results: 63, geometry: 68, script: '../skills/live-diagram/scripts/test-live-diagram.mjs' },
   { id: 'interactive', results: 240, geometry: 0, script: '../skills/repo-product-research/scripts/test-interactive-diagrams.mjs' },
 ];
 const receiptDir = process.argv[2];
@@ -40,6 +40,7 @@ for (const suite of suites) {
       `${name}: browser or profile remains`);
     const nested = receipt.geometryResults ?? [];
     assert.equal(Boolean(nested.length), actual.includes('T9'), `${name}: geometry receipt must accompany T9`);
+    assert.equal(Boolean(receipt.geometrySchedule?.length), actual.includes('T9'), `${name}: geometry schedule must accompany T9`);
     assert.ok(nested.every(row => row.passed === true), `${name}: failing geometry assertions`);
     const timings = [...receipt.schedule.filter(row => !row.nested), ...(receipt.geometrySchedule ?? [])];
     for (const row of timings) {
