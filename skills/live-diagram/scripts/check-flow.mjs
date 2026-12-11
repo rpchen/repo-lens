@@ -11,6 +11,7 @@
  *   2 = UNVERIFIED (browser/font/WebSocket/tab/metadata/IO failure, alias, or invalid CLI usage)
  */
 import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -22,9 +23,11 @@ import {
   formatUnverifiedCliReceipt,
   discoverBrowser,
   CdpSession,
+  withBrowser,
   launchBrowser,
   terminateBrowserAndCleanProfile,
   evalInBrowser,
+  pollPageCondition,
 } from './lib/cdp-browser.mjs';
 import {
   pointToRoundedRectSdf,
@@ -317,7 +320,6 @@ function buildEmbeddedHostHtml(diagramUrl, diagramId, initialWidth) {
   <style>body{margin:0;padding:16px;}iframe{display:block;border:0;}</style>
 </head>
 <body>
-  <iframe id="diag-frame" data-diagram-id="${escHtmlAttr(diagramId)}" src="${escHtmlAttr(diagramUrl)}" style="width:${initialWidth}px;height:420px"></iframe>
   <script>
     window.__resizeCount = 0;
     window.__lastClampedHeight = 0;
@@ -345,6 +347,7 @@ function buildEmbeddedHostHtml(diagramUrl, diagramId, initialWidth) {
       }
     });
   </script>
+  <iframe id="diag-frame" data-diagram-id="${escHtmlAttr(diagramId)}" src="${escHtmlAttr(diagramUrl)}" style="width:${initialWidth}px;height:420px"></iframe>
 </body>
 </html>`;
 }
@@ -538,7 +541,7 @@ async function inspectNarrowPanelReadability(session, sessionId, label, opts = {
       }, sessionId, 5000);
       let afterWheel = await session.eval(`(async () => {
         ${docPrefix}
-        await new Promise(r => setTimeout(r, 100));
+        await (${pollPageCondition})(() => (d.getElementById(${JSON.stringify(obs.panelId)})?.querySelector('.svg-stage')?.scrollLeft ?? 0) > 0, 1000);
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const stage = d.getElementById(${JSON.stringify(obs.panelId)})?.querySelector('.svg-stage');
         return stage ? stage.scrollLeft : 0;
@@ -555,7 +558,7 @@ async function inspectNarrowPanelReadability(session, sessionId, label, opts = {
         await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 }, sessionId, 5000);
         afterWheel = await session.eval(`(async () => {
           ${docPrefix}
-          await new Promise(r => setTimeout(r, 100));
+          await (${pollPageCondition})(() => (d.getElementById(${JSON.stringify(obs.panelId)})?.querySelector('.svg-stage')?.scrollLeft ?? 0) > 0, 1000);
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
           const stage = d.getElementById(${JSON.stringify(obs.panelId)})?.querySelector('.svg-stage');
           return stage ? stage.scrollLeft : 0;
@@ -895,11 +898,44 @@ async function inspectEmbeddedFrameState(session, sessionId, label, opts = {}) {
   const expectedPanelId = opts.expectedPanelId ?? null;
   const switchCheckName = opts.switchCheckName || 'responsive-iframe-switch';
   const checkNarrowReadability = Boolean(opts.checkNarrowReadability);
-  const waitMs = Number.isFinite(opts.waitMs) ? opts.waitMs : 220;
+  const waitMs = Math.max(Number.isFinite(opts.waitMs) ? opts.waitMs : 0, 1500);
   const res = await session.eval(`(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms));
     const raf = () => new Promise(r => requestAnimationFrame(() => r()));
-    await wait(${waitMs});
+    const naturalHeight = (root, shell, activePanel) => {
+      const activeStage = activePanel?.querySelector('.svg-stage') || null;
+      const prevOv = root.style.overflow;
+      const prevScrollableAttr = activePanel ? activePanel.getAttribute('data-scrollable') : null;
+      root.style.overflow = 'hidden';
+      let naturalFullWidthHeight = 0;
+      try {
+        if (activePanel && activeStage) {
+          activePanel.dataset.scrollable = (activeStage.scrollWidth > activeStage.clientWidth + 1) ? '1' : '0';
+        }
+        naturalFullWidthHeight = Math.ceil(shell.getBoundingClientRect().height);
+      } finally {
+        root.style.overflow = prevOv;
+        if (activePanel) {
+          if (prevScrollableAttr === null) activePanel.removeAttribute('data-scrollable');
+          else activePanel.setAttribute('data-scrollable', prevScrollableAttr);
+        }
+      }
+      return naturalFullWidthHeight;
+    };
+    await (${pollPageCondition})(() => {
+      const frame = document.getElementById('diag-frame');
+      const doc = frame?.contentDocument;
+      const shell = doc?.querySelector('.diagram-shell');
+      if (!shell || doc.fonts?.status === 'loading' || window.__resizeCount < 1) return false;
+      const expected = ${JSON.stringify(expectedPanelId)};
+      const panel = doc.querySelector('.view-panel.is-active');
+      const { width, height } = frame.getBoundingClientRect();
+      if ((expected && panel?.id !== expected) || doc.documentElement.clientWidth > width
+          || Math.abs(height - window.__lastClampedHeight) > 1) return false;
+      const shellHeight = doc.documentElement.clientWidth < width - 1
+        ? naturalHeight(doc.documentElement, shell, panel || doc.querySelector('.view-panel'))
+        : shell.getBoundingClientRect().height;
+      return Math.abs(shellHeight - window.__lastRawHeight) <= 4;
+    }, ${waitMs});
     await raf(); await raf(); await raf();
     const frame = document.getElementById('diag-frame');
     if (!frame || !frame.contentWindow || !frame.contentDocument) {
@@ -921,23 +957,7 @@ async function inspectEmbeddedFrameState(session, sessionId, label, opts = {}) {
     const shellBottomBefore = shell.getBoundingClientRect().bottom;
 
     const activePanel = d.querySelector('.view-panel.is-active') || d.querySelector('.view-panel');
-    const activeStage = activePanel?.querySelector('.svg-stage') || null;
-    const prevOv = root.style.overflow;
-    const prevScrollableAttr = activePanel ? activePanel.getAttribute('data-scrollable') : null;
-    root.style.overflow = 'hidden';
-    let naturalFullWidthHeight = 0;
-    try {
-      if (activePanel && activeStage) {
-        activePanel.dataset.scrollable = (activeStage.scrollWidth > activeStage.clientWidth + 1) ? '1' : '0';
-      }
-      naturalFullWidthHeight = Math.ceil(shell.getBoundingClientRect().height);
-    } finally {
-      root.style.overflow = prevOv;
-      if (activePanel) {
-        if (prevScrollableAttr === null) activePanel.removeAttribute('data-scrollable');
-        else activePanel.setAttribute('data-scrollable', prevScrollableAttr);
-      }
-    }
+    const naturalFullWidthHeight = naturalHeight(root, shell, activePanel);
 
     let scrollCheck = null;
     if (naturalFullWidthHeight > 2400 && scrollH > clientH + 1) {
@@ -1243,21 +1263,12 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
   }
 
   const fontTimeoutMs = Number.isFinite(opts.fontTimeoutMs) ? opts.fontTimeoutMs : 5000;
-  const profileDir = mkdtempSync(join(tmpdir(), 'live-diagram-flow-profile-'));
-  let child = null;
-  let session = null;
-  try {
-    const launched = await launchBrowser(browserExe, profileDir);
-    child = launched.child;
-
-    session = new CdpSession(launched.browserWsUrl);
-    await session.connect(10000);
-    const { targetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
-    const { sessionId } = await session.send('Target.attachToTarget', { targetId, flatten: true }, undefined, 10000);
-    await session.send('Page.enable', {}, sessionId, 10000);
-    await session.send('Runtime.enable', {}, sessionId, 10000);
-    await session.send('Network.enable', {}, sessionId, 10000);
-
+  const run = async (session, sessionId, profileDir, host, lease) => {
+    const navigate = async (url, timeoutMs = 15000) => {
+      if (lease) return lease.navigate(sessionId, url, { timeoutMs });
+      const loaded = session.waitForEvent('Page.loadEventFired', timeoutMs);
+      await Promise.all([loaded, session.send('Page.navigate', { url }, sessionId, timeoutMs)]);
+    };
     const fontNetworkFailures = [];
     session.onEvent('Network.loadingFailed', (params, sid) => {
       if (sid === sessionId && params?.type === 'Font') {
@@ -1265,11 +1276,7 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
       }
     });
 
-    const loaded = session.waitForEvent('Page.loadEventFired', 15000);
-    await Promise.all([
-      loaded,
-      session.send('Page.navigate', { url: pathToFileURL(absPath).href }, sessionId, 15000),
-    ]);
+    await navigate(pathToFileURL(absPath).href);
 
     const fontError = await checkDiagramFonts(session, sessionId, fontTimeoutMs, fontNetworkFailures);
     if (fontError) {
@@ -1631,23 +1638,22 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
         }
 
         // Step R3: No-JS cold navigation check across every boundary width
-        const { targetId: noJsTargetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
-        try {
-          const { sessionId: noJsSessionId } = await session.send('Target.attachToTarget', { targetId: noJsTargetId, flatten: true }, undefined, 10000);
-          await session.send('Page.enable', {}, noJsSessionId, 10000);
-          await session.send('Runtime.enable', {}, noJsSessionId, 10000);
-          await session.send('Emulation.setScriptExecutionDisabled', { value: true }, noJsSessionId, 10000);
+        const inspectNoJs = async (noJsSession, noJsSessionId, noJsLease) => {
           const firstW = boundaryWidths[0];
-          await session.send('Emulation.setDeviceMetricsOverride', { width: firstW, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSessionId, 10000);
-          const noJsLoaded = session.waitForEvent('Page.loadEventFired', 15000);
-          await Promise.all([
-            noJsLoaded,
-            session.send('Page.navigate', { url: pathToFileURL(absPath).href }, noJsSessionId, 15000),
-          ]);
+          await noJsSession.send('Emulation.setDeviceMetricsOverride', { width: firstW, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSessionId, 10000);
+          if (noJsLease) {
+            await noJsLease.navigate(noJsSessionId, pathToFileURL(absPath).href);
+          } else {
+            const noJsLoaded = noJsSession.waitForEvent('Page.loadEventFired', 15000);
+            await Promise.all([
+              noJsLoaded,
+              noJsSession.send('Page.navigate', { url: pathToFileURL(absPath).href }, noJsSessionId, 15000),
+            ]);
+          }
           for (const w of boundaryWidths) {
             const expPanel = parsedPanels[expectedBreakpointPanelIndex(w, breakpoints)];
-            await session.send('Emulation.setDeviceMetricsOverride', { width: w, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSessionId, 10000);
-            const noJsObs = await session.eval(`(() => {
+            await noJsSession.send('Emulation.setDeviceMetricsOverride', { width: w, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSessionId, 10000);
+            const noJsObs = await noJsSession.eval(`(() => {
               void document.body.offsetWidth;
               const hasDataJs = document.documentElement.hasAttribute('data-js');
               const visible = [...document.querySelectorAll('.view-panel')].filter(p => {
@@ -1665,8 +1671,29 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
               });
             }
           }
-        } finally {
-          try { await session.send('Target.closeTarget', { targetId: noJsTargetId }, undefined, 5000); } catch {}
+        };
+        const disableScripts = (noJsSession, sid) =>
+          noJsSession.send('Emulation.setScriptExecutionDisabled', { value: true }, sid, 10000);
+        if (host) {
+          // A simultaneously attached No-JS page always has its own transport and context.
+          await host.withPage({
+            beforeNavigate: disableScripts,
+            fallback: () => evalInBrowser(absPath, null, {
+              browserPath: browserExe, beforeNavigate: disableScripts,
+              run: inspectNoJs,
+            }),
+          }, inspectNoJs);
+        } else {
+          const { targetId: noJsTargetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
+          try {
+            const { sessionId: noJsSessionId } = await session.send('Target.attachToTarget', { targetId: noJsTargetId, flatten: true }, undefined, 10000);
+            await session.send('Page.enable', {}, noJsSessionId, 10000);
+            await session.send('Runtime.enable', {}, noJsSessionId, 10000);
+            await disableScripts(session, noJsSessionId);
+            await inspectNoJs(session, noJsSessionId);
+          } finally {
+            try { await session.send('Target.closeTarget', { targetId: noJsTargetId }, undefined, 5000); } catch {}
+          }
         }
 
         // Step R4: Embedded iframe live-resize, shrink, 390px narrow readability & zero-scrollbar check
@@ -1682,11 +1709,7 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
           const hostHtmlPath = join(profileDir, '__embedded-flow-host.html');
           writeFileSync(hostHtmlPath, buildEmbeddedHostHtml(pathToFileURL(absPath).href, diagramId, widestEmb), 'utf8');
           await session.send('Emulation.setDeviceMetricsOverride', { width: Math.max(1440, widestEmb + 64), height: 960, deviceScaleFactor: 1, mobile: false }, sessionId, 10000);
-          const hostLoaded = session.waitForEvent('Page.loadEventFired', 15000);
-          await Promise.all([
-            hostLoaded,
-            session.send('Page.navigate', { url: pathToFileURL(hostHtmlPath).href }, sessionId, 15000),
-          ]);
+          await navigate(pathToFileURL(hostHtmlPath).href);
           for (let stepIdx = 0; stepIdx < embWidths.length; stepIdx += 1) {
             const ew = embWidths[stepIdx];
             if (stepIdx > 0) {
@@ -1866,11 +1889,7 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
       {
         const hostHtmlPath = join(profileDir, '__embedded-flow-host.html');
         writeFileSync(hostHtmlPath, buildEmbeddedHostHtml(pathToFileURL(absPath).href, diagramId, 960), 'utf8');
-        const hostLoaded = session.waitForEvent('Page.loadEventFired', 15000);
-        await Promise.all([
-          hostLoaded,
-          session.send('Page.navigate', { url: pathToFileURL(hostHtmlPath).href }, sessionId, 15000),
-        ]);
+        await navigate(pathToFileURL(hostHtmlPath).href);
         const checkTabsAtWidth = async (ew, checkIndexToggle) => {
           await session.eval(`(() => { document.getElementById('diag-frame').style.width = '${ew}px'; })()`, sessionId, 5000);
           const tabSeq = meta.expectedViews > 1
@@ -1931,8 +1950,46 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
         'Edges omitting from/to bindings are counted under unboundEndpoints and remain unverified for endpoint attachment.',
       ],
     };
+  };
+
+  const runCold = async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'live-diagram-flow-profile-'));
+    let child = null;
+    let session = null;
+    try {
+      const launched = await launchBrowser(browserExe, profileDir);
+      child = launched.child;
+
+      session = new CdpSession(launched.browserWsUrl);
+      await session.connect(10000);
+      const { targetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
+      const { sessionId } = await session.send('Target.attachToTarget', { targetId, flatten: true }, undefined, 10000);
+      await session.send('Page.enable', {}, sessionId, 10000);
+      await session.send('Runtime.enable', {}, sessionId, 10000);
+      await session.send('Network.enable', {}, sessionId, 10000);
+      return await run(session, sessionId, profileDir, null);
+    } catch (err) {
+      child ??= err?.child;
+      throw err;
+    } finally {
+      await terminateBrowserAndCleanProfile(child, session, profileDir);
+    }
+  };
+
+  try {
+    return await withBrowser({ ...opts, browserPath: browserExe }, host => {
+      if (!host) return runCold();
+      return host.lease(async lease => {
+        const { sessionId } = await lease.newPage({ enableNetwork: true });
+        const work = mkdtempSync(join(host.profileDir, 'check-'));
+        try {
+          return await run(lease.session, sessionId, work, host, lease);
+        } finally {
+          await rm(work, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => {});
+        }
+      }, { fallback: runCold });
+    });
   } catch (err) {
-    if (!child && err?.child) child = err.child;
     return {
       status: 'UNVERIFIED',
       reason: 'runtime-error',
@@ -1942,8 +1999,6 @@ export async function verifyFlowGeometry(diagramPath, opts = {}) {
       detail: err.message,
       violations: [],
     };
-  } finally {
-    await terminateBrowserAndCleanProfile(child, session, profileDir);
   }
 }
 

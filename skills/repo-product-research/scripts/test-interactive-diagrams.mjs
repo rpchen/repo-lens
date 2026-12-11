@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { resolve, dirname, relative, join, basename } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { createCaseRegistry, mapSeries, parseSuiteArgs, runProcessAsync } from './regression-suite.mjs';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,36 +17,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(here, '..');
 const checkReportScript = resolve(here, 'check-report.mjs');
 const checkReportBrowserScript = resolve(here, 'check-report-browser.mjs');
+const browserDiagnostics = [];
 const checkPackageScript = resolve(here, 'check-package.mjs');
 const checkV2Script = resolve(here, 'check-v2.mjs');
 const citationScript = resolve(here, 'citation-v3.mjs');
 const buildCfgScript = resolve(here, 'build-check-config.mjs');
 const deliveryAuditScript = resolve(here, 'delivery-audit.py');
 const reportShellPath = resolve(skillRoot, 'assets', 'report-shell.html');
-
-function parseTestArgs(argv) {
-  let liveDiagramOverride = null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (a === '--live-diagram') {
-      if (liveDiagramOverride !== null) {
-        console.error('duplicate option: --live-diagram');
-        process.exit(2);
-      }
-      const v = argv[i + 1];
-      if (!v || v.startsWith('-')) {
-        console.error('option --live-diagram requires a path to live-diagram root or scripts/cli.mjs');
-        process.exit(2);
-      }
-      liveDiagramOverride = v;
-      i += 1;
-    } else {
-      console.error(`unknown argument: ${a}`);
-      process.exit(2);
-    }
-  }
-  return { liveDiagramOverride };
-}
 
 function normalizeCliCandidate(rawPath) {
   if (!rawPath || typeof rawPath !== 'string') return null;
@@ -84,30 +61,39 @@ function resolveLiveDiagramCli(overrideArg) {
   process.exit(1);
 }
 
-const { liveDiagramOverride } = parseTestArgs(process.argv.slice(2));
-const liveDiagramCli = resolveLiveDiagramCli(liveDiagramOverride);
+let options;
+try {
+  options = parseSuiteArgs(process.argv.slice(2), ['live-diagram']);
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}
+const liveDiagramCli = resolveLiveDiagramCli(options['live-diagram']);
 const cdpBrowserPath = resolve(dirname(liveDiagramCli), 'lib', 'cdp-browser.mjs');
 if (!existsSync(cdpBrowserPath)) {
   console.error(`live-diagram lib/cdp-browser.mjs not found alongside ${liveDiagramCli}. ${liveDiagramInstallHint}`);
   process.exit(1);
 }
-const { evalInBrowser } = await import(pathToFileURL(cdpBrowserPath).href);
-if (typeof evalInBrowser !== 'function') {
+const { evalInBrowser: originalEval, withBrowser } = await import(pathToFileURL(cdpBrowserPath).href);
+let suiteHost;
+let hostLifecycle;
+const evalInBrowser = (p, expr, o = {}) => originalEval(p, expr, { host: suiteHost, ...o });
+if (typeof originalEval !== 'function') {
   console.error(`evalInBrowser export missing in ${cdpBrowserPath}`);
   process.exit(1);
 }
 
-function runLiveDiagramCli(args, cwd = process.cwd()) {
-  const res = spawnSync(process.execPath, [liveDiagramCli, ...args], { cwd, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+async function runLiveDiagramCli(args, cwd = process.cwd()) {
+  const res = await runProcessAsync(process.execPath, [liveDiagramCli, ...args], { cwd, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
   let parsed = null;
   try { parsed = JSON.parse((res.stdout || '').trim()); } catch {}
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', json: parsed };
 }
 
-function renderViaLiveDiagram(type, specObj, outHtmlPath, specDir) {
+async function renderViaLiveDiagram(type, specObj, outHtmlPath, specDir) {
   const specPath = resolve(specDir, `${specObj.diagramId || type}-${Date.now()}-${Math.random().toString(16).slice(2)}.spec.json`);
   writeFileSync(specPath, JSON.stringify(specObj, null, 2), 'utf8');
-  return runLiveDiagramCli(['render', type, specPath, outHtmlPath], specDir);
+  return await runLiveDiagramCli(['render', type, specPath, outHtmlPath], specDir);
 }
 
 function sha256File(p) { return createHash('sha256').update(readFileSync(p)).digest('hex'); }
@@ -184,14 +170,61 @@ function computeSkillIdentity(rootDir) {
   return { name: 'repo-product-research', root: rootDir, packageSha256: sha256Buf(items.join('')), files };
 }
 
-function runScript(script, cfgPath, cwd, extraArgs = []) {
-  const res = spawnSync(process.execPath, [script, cfgPath, ...extraArgs], { cwd, encoding: 'utf8' });
+async function runScriptAsync(script, cfgPath, cwd, extraArgs = []) {
+  const res = await runProcessAsync(process.execPath, [script, cfgPath, ...extraArgs], { cwd, encoding: 'utf8' });
   let parsed = null;
   try { parsed = JSON.parse(res.stdout); } catch {}
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json: parsed };
 }
 
-function makeZipArchive(zipPath, entries) {
+async function runBrowserCheck(reportPath, extraArgs = [], cwd = workRoot, maxBuffer = 20 * 1024 * 1024) {
+  const cliArgs = extraArgs.includes('--live-diagram') ? extraArgs : ['--live-diagram', liveDiagramCli, ...extraArgs];
+  const started = Date.now();
+  let env;
+  if (process.env.LIVE_DIAGRAM_TRACE_FILE) {
+    let parentContext;
+    try { parentContext = JSON.parse(process.env.LIVE_DIAGRAM_TRACE_CTX ?? '{}'); } catch {}
+    env = {
+      ...process.env,
+      LIVE_DIAGRAM_TRACE_CTX: JSON.stringify({ ...parentContext, case: basename(cwd) }),
+    };
+  }
+  const res = await runProcessAsync(
+    process.execPath, [checkReportBrowserScript, reportPath, ...cliArgs],
+    { cwd, encoding: 'utf8', ...(env && { env }), ...(maxBuffer && { maxBuffer }) },
+  );
+  const finishedAt = Date.now();
+  const elapsedMs = finishedAt - started;
+  const stdout = res.stdout || '';
+  const stderr = res.stderr || '';
+  let json = null;
+  try { json = JSON.parse(stdout.trim()); } catch {}
+  let diag;
+  if ((res.status !== 0 && res.status !== 1) || json === null) {
+    diag = {
+      report: reportPath,
+      cwd,
+      args: extraArgs,
+      pid: res.pid ?? null,
+      elapsedMs,
+      exit: res.status,
+      signal: res.signal ?? null,
+      reason: json?.reason ?? json?.unverifiedReason ?? null,
+      detail: json?.detail ?? null,
+      failedTargetAttachments: json?.telemetrySummary?.flatMap(t => t.failedTargetAttachments ?? []).length ?? null,
+      stdoutParse: !stdout.trim() ? 'empty' : (json ? 'ok' : 'invalid'),
+      ...(json ? {} : { stdoutTail: stdout.slice(-2000) }),
+      stderrTail: stderr.slice(-4000),
+    };
+    browserDiagnostics.push(diag);
+    if (env && process.env.LD_TEST_COORDINATOR === '1' && process.connected) {
+      process.send({ regression: 'browser-diagnostic', finishedAt, diag, violations: json?.violations }, () => {});
+    }
+  }
+  return { status: res.status, pid: res.pid, elapsedMs, stdout, stderr, json, diag };
+}
+
+async function makeZipArchive(zipPath, entries) {
   const py = `import sys, zipfile, json
 p = sys.argv[1]
 items = json.loads(sys.argv[2])
@@ -199,22 +232,26 @@ with zipfile.ZipFile(p, 'w') as zf:
     for name, content in items.items():
         zf.writestr(name, content)
 `;
-  const r = spawnSync('python', ['-c', py, zipPath, JSON.stringify(entries)], { encoding: 'utf8' });
+  const r = await runProcessAsync('python', ['-c', py, zipPath, JSON.stringify(entries)], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`zip failed: ${r.stderr}`);
 }
 
 const workRoot = mkdtempSync(join(tmpdir(), 'rpr-interactive-test-'));
-const results = [];
+let suiteReceipt;
+let browserVersion;
 
-try {
+const run = async host => {
+  const cases = createCaseRegistry(workRoot);
+  suiteHost = host;
+  browserVersion = host?.browserVersion;
   // Version handshake exits before report validation or any browser launch.
-  {
+  cases.add("version", async (results, workRoot) => {
     const missingReport = resolve(workRoot, 'missing-report.html');
     const missingRoot = resolve(workRoot, 'missing-live-diagram');
     const missingOut = resolve(workRoot, 'missing-live-diagram-receipt.json');
-    const missing = runScript(checkReportBrowserScript, missingReport, workRoot, [
+    const missing = await runBrowserCheck(missingReport, [
       '--live-diagram', missingRoot, '--out', missingOut,
-    ]);
+    ], workRoot, null);
     let missingOnDisk = null;
     try { missingOnDisk = JSON.parse(readFileSync(missingOut, 'utf8')); } catch {}
     const missingDetail = missing.json?.detail ?? '';
@@ -227,7 +264,7 @@ try {
         && missingDetail.includes('--live-diagram <path>')
         && missingDetail.includes('LIVE_DIAGRAM_ROOT')
         && missingOnDisk?.status === missing.json?.status && missingOnDisk?.reason === missing.json?.reason,
-      detail: { exit: missing.status, receipt: missing.json, onDisk: missingOnDisk },
+      detail: { exit: missing.status, receipt: missing.json, onDisk: missingOnDisk, ...(missing.diag && { diag: missing.diag }) },
     });
 
     const baseReply = { status: 'OK', skill: 'live-diagram', contractVersion: '1.0.0' };
@@ -263,10 +300,10 @@ try {
       writeFileSync(resolve(scripts, 'lib', 'cdp-browser.mjs'), cdpStub, 'utf8');
       writeFileSync(stubCli, `if (process.argv.length !== 3 || process.argv[2] !== '--version') process.exit(3);\n${sample.code}\n`, 'utf8');
       const out = resolve(stubRoot, 'receipt.json');
-      const result = runScript(checkReportBrowserScript, missingReport, workRoot, [
+      const result = await runBrowserCheck(missingReport, [
         '--live-diagram', stubCli,
         ...(sample.writeReceipt ? ['--out', out] : []),
-      ]);
+      ], workRoot, null);
       const expectedReason = sample.compatible ? 'report-not-found' : 'live-diagram-contract-incompatible';
       let onDisk = null;
       if (sample.writeReceipt) {
@@ -280,10 +317,10 @@ try {
           && (sample.compatible || result.json.detail?.includes('npx skills add rpchen/repo-lens'))
           && (!sample.diagnostic || result.json.detail?.includes(sample.diagnostic))
           && (!sample.writeReceipt || (onDisk?.status === result.json.status && onDisk?.reason === result.json.reason)),
-        detail: { exit: result.status, receipt: result.json, ...(sample.writeReceipt ? { onDisk } : {}) },
+        detail: { exit: result.status, receipt: result.json, ...(sample.writeReceipt ? { onDisk } : {}), ...(result.diag && { diag: result.diag }) },
       });
     }
-  }
+  });
 
   // 1. Create tiny git repo source
   const gitRoot = resolve(workRoot, 'repo-git');
@@ -291,10 +328,10 @@ try {
   writeFileSync(resolve(gitRoot, 'src/app.ts'), 'export function start() {\n  return runStep(1);\n}\nexport function runStep(n: number) {\n  return n + 1;\n}\n', 'utf8');
   const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
-    const r = spawnSync('git', ['-C', gitRoot, ...args], { env: gitEnv, encoding: 'utf8' });
+    const r = await runProcessAsync('git', ['-C', gitRoot, ...args], { env: gitEnv, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
   }
-  const gitRev = spawnSync('git', ['-C', gitRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const gitRev = (await runProcessAsync('git', ['-C', gitRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim();
   const gitSource = { id: 'demo', kind: 'git', root: gitRoot, revision: gitRev, origin: 'https://example.com/org/demo.git', repoWeb: 'https://example.com/org/demo' };
 
   // 2. Create outside-package fixed archive source
@@ -303,7 +340,7 @@ try {
   const archFileContent = 'line1\nline2\nline3\nline4\n';
   writeFileSync(resolve(archRoot, 'pkg/worker.js'), archFileContent, 'utf8');
   const archZip = resolve(workRoot, 'demo-1.0.0.zip');
-  makeZipArchive(archZip, { 'pkg/worker.js': archFileContent });
+  await makeZipArchive(archZip, { 'pkg/worker.js': archFileContent });
   const archSource = { id: 'arch', kind: 'archive', archive: archZip, root: archRoot, version: '1.0.0', sha256: sha256File(archZip) };
 
   const skillId = computeSkillIdentity(skillRoot);
@@ -476,96 +513,100 @@ try {
   }
 
   function expectPass(name, fn) {
-    const out = fn();
-    const ok = out.every(r => r.status === 0 && r.json?.status === 'PASS');
-    results.push({ name, kind: 'positive', passed: ok, details: ok ? 'PASS' : out.map(r => ({ status: r.status, failures: r.json?.failures, stderr: r.stderr })) });
+    cases.add(name, async results => {
+      const out = await fn();
+      const ok = out.every(r => r.status === 0 && r.json?.status === 'PASS');
+      results.push({ name, kind: 'positive', passed: ok, details: ok ? 'PASS' : out.map(r => ({ status: r.status, failures: r.json?.failures, stderr: r.stderr })) });
+    });
   }
 
   function expectFail(name, expectedCats, fn) {
-    const out = fn();
-    const cats = new Set(out.flatMap(r => (r.json?.failures ?? []).map(f => f.category)));
-    const allFailed = out.every(r => r.status !== 0 && r.json?.status === 'FAIL');
-    const matched = expectedCats.every(c => cats.has(c));
-    const ok = allFailed && matched;
-    results.push({ name, kind: 'negative', passed: ok, expected: expectedCats, observed: [...cats] });
+    cases.add(name, async results => {
+      const out = await fn();
+      const cats = new Set(out.flatMap(r => (r.json?.failures ?? []).map(f => f.category)));
+      const allFailed = out.every(r => r.status !== 0 && r.json?.status === 'FAIL');
+      const matched = expectedCats.every(c => cats.has(c));
+      const ok = allFailed && matched;
+      results.push({ name, kind: 'negative', passed: ok, expected: expectedCats, observed: [...cats] });
+    });
   }
 
   // === POSITIVE CASES (6) ===
-  expectPass('P1: Legacy pure-Archify v3 config (no interactiveDiagrams)', () => {
+  expectPass('P1: Legacy pure-Archify v3 config (no interactiveDiagrams)', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: false });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P2: Legacy pure-Archify v3 with 5-field expectedIdentity', () => {
+  expectPass('P2: Legacy pure-Archify v3 with 5-field expectedIdentity', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: false, withLegacyExpectedIdentity: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P3: Mixed v3 config (Archify + interactiveDiagrams)', () => {
+  expectPass('P3: Mixed v3 config (Archify + interactiveDiagrams)', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P4: Compact v3 config (diagrams: [] + 1 interactiveDiagram)', () => {
+  expectPass('P4: Compact v3 config (diagrams: [] + 1 interactiveDiagram)', async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P5: Matching expectedIdentity.interactiveDiagrams', () => {
+  expectPass('P5: Matching expectedIdentity.interactiveDiagrams', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: true, withLegacyExpectedIdentity: true, withMatchingExpectedInteractive: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P6: Subdirectory interactive diagram citing outside-package fixed archive', () => {
+  expectPass('P6: Subdirectory interactive diagram citing outside-package fixed archive', async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, useArchiveInChild: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P7: Historical contractVersion 2 duplicate diagram preserves v9.1 behavior (no interactive-diagram-ambiguous)', () => {
+  expectPass('P7: Historical contractVersion 2 duplicate diagram preserves v9.1 behavior (no interactive-diagram-ambiguous)', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: false });
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.contractVersion = 2;
     cfg.evidence = [{ sourceId: 'demo', href: `https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3`, path: 'src/app.ts', start: 1, end: 3 }];
     cfg.diagrams = [cfg.diagrams[0], { ...cfg.diagrams[0] }];
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P7b: Historical contractVersion 2 CSS comment with quoted whitespace url preserves v9.1 PASS', () => {
+  expectPass('P7b: Historical contractVersion 2 CSS comment with quoted whitespace url preserves v9.1 PASS', async () => {
     const f = buildFixture({ withArchify: true, withInteractive: false, reportHeadExtra: '<style>/* body { background-image: url("local asset.png"); } */</style>' });
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.contractVersion = 2;
     cfg.evidence = [{ sourceId: 'demo', href: `https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3`, path: 'src/app.ts', start: 1, end: 3 }];
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P8: v3 child diagram CSS comment with quoted whitespace url ignored cleanly', () => {
+  expectPass('P8: v3 child diagram CSS comment with quoted whitespace url ignored cleanly', async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childCssExtra: ' /* body { background-image: url("local asset.png"); } */' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P8b: v3 unquoted data: url containing /* followed by real comment passes cleanly', () => {
+  expectPass('P8b: v3 unquoted data: url containing /* followed by real comment passes cleanly', async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childCssExtra: ' :root { --icon: url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Ctext%3E/*%3C/text%3E%3C/svg%3E); } /* body { background-image: url("ignored.png"); } */',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P9: MathML non-HTML annotation-xml keeps foreign mode so <template/> self-closes and active figure passes', () => {
+  expectPass('P9: MathML non-HTML annotation-xml keeps foreign mode so <template/> self-closes and active figure passes', async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<math><annotation-xml encoding="application/xml"><template/><svg><foreignObject><figure><iframe src="diagrams/core-flow.html"></iframe><a href="diagrams/core-flow.html">open</a></figure></foreignObject></svg></annotation-xml></math>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectPass('P10: live-diagram CLI (flow v3-strict) render + check passes check-report and check-package end-to-end', () => {
+  expectPass('P10: live-diagram CLI (flow v3-strict) render + check passes check-report and check-package end-to-end', async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const c2 = citation(gitSource, 'src/app.ts', 4, 5, dirname(f.interactivePath), workRoot).html;
-    const rRender = renderViaLiveDiagram('flow', {
+    const rRender = await renderViaLiveDiagram('flow', {
       diagramId: 'core-flow',
       citationMode: 'v3-strict',
       title: 'Demo Core Flow',
@@ -586,219 +627,219 @@ try {
     if (rRender.status !== 0) {
       return [{ status: rRender.status, json: { status: 'FAIL', failures: [{ category: 'live-diagram-render', detail: rRender.stderr || rRender.stdout }] }, stderr: rRender.stderr }];
     }
-    const rCheck = runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir);
+    const rCheck = await runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir);
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [rCheck, runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [rCheck, await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
   // === NEGATIVE CASES (18+) ===
-  expectFail('N1a: Empty diagrams + no interactiveDiagrams fails check-report', ['diagram-missing'], () => {
+  expectFail('N1a: Empty diagrams + no interactiveDiagrams fails check-report', ['diagram-missing'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: false });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N1b: Empty diagrams + empty interactiveDiagrams fails check-package', ['diagram-missing'], () => {
+  expectFail('N1b: Empty diagrams + empty interactiveDiagrams fails check-package', ['diagram-missing'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: false, explicitEmptyInteractive: true });
-    return [runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N2: Tampered interactiveDiagrams sha256 fails both checkers', ['interactive-diagram-identity'], () => {
+  expectFail('N2: Tampered interactiveDiagrams sha256 fails both checkers', ['interactive-diagram-identity'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, tamperInteractiveSha: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N3: Inert <template> embed + link rejected', ['interactive-diagram-embed', 'interactive-diagram-link'], () => {
+  expectFail('N3: Inert <template> embed + link rejected', ['interactive-diagram-embed', 'interactive-diagram-link'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<template><figure><iframe src="diagrams/core-flow.html"></iframe><a href="diagrams/core-flow.html">open</a></figure></template>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N3b: HTML5 non-void <template/> stays open and rejects inert embed + link', ['interactive-diagram-embed', 'interactive-diagram-link'], () => {
+  expectFail('N3b: HTML5 non-void <template/> stays open and rejects inert embed + link', ['interactive-diagram-embed', 'interactive-diagram-link'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<template/><figure><iframe src="diagrams/core-flow.html"></iframe><a href="diagrams/core-flow.html">open</a></figure></template>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N3c: <svg><foreignObject><template/> restores HTML context and rejects inert embed + link', ['interactive-diagram-embed', 'interactive-diagram-link'], () => {
+  expectFail('N3c: <svg><foreignObject><template/> restores HTML context and rejects inert embed + link', ['interactive-diagram-embed', 'interactive-diagram-link'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<svg><foreignObject><template/><figure><iframe src="diagrams/core-flow.html"></iframe><a href="diagrams/core-flow.html">open</a></figure></template></foreignObject></svg>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N3d: MathML HTML-encoded annotation-xml restores HTML context and rejects <template/> inert embed', ['interactive-diagram-embed', 'interactive-diagram-link'], () => {
+  expectFail('N3d: MathML HTML-encoded annotation-xml restores HTML context and rejects <template/> inert embed', ['interactive-diagram-embed', 'interactive-diagram-link'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<math><annotation-xml encoding="text/html"><template/><figure><iframe src="diagrams/core-flow.html"></iframe><a href="diagrams/core-flow.html">open</a></figure></template></annotation-xml></math>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N4: iframe and full-screen link not in same <figure>', ['interactive-diagram-embed'], () => {
+  expectFail('N4: iframe and full-screen link not in same <figure>', ['interactive-diagram-embed'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<figure><iframe src="diagrams/core-flow.html"></iframe></figure><p><a href="diagrams/core-flow.html">open</a></p>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N4b: Fragment-only #diagram-source-index link cannot satisfy standalone full-screen link', ['interactive-diagram-link'], () => {
+  expectFail('N4b: Fragment-only #diagram-source-index link cannot satisfy standalone full-screen link', ['interactive-diagram-link'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<figure><iframe src="diagrams/core-flow.html"></iframe><figcaption><a href="diagrams/core-flow.html#diagram-source-index">index</a></figcaption></figure>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N5: iframe with srcdoc excluded from valid embed', ['interactive-diagram-embed'], () => {
+  expectFail('N5: iframe with srcdoc excluded from valid embed', ['interactive-diagram-embed'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       customEmbedHtml: '<figure><iframe src="diagrams/core-flow.html" srcdoc="<p>override</p>"></iframe><a href="diagrams/core-flow.html">open</a></figure>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N6a: <base href> in interactive-enabled report rejected', ['unsupported-base'], () => {
+  expectFail('N6a: <base href> in interactive-enabled report rejected', ['unsupported-base'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, reportHeadExtra: '<base href="./sub/">' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N6b: <noscript><base href> in report rejected (JS-off protection)', ['unsupported-base'], () => {
+  expectFail('N6b: <noscript><base href> in report rejected (JS-off protection)', ['unsupported-base'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, reportHeadExtra: '<noscript><base href="https://evil.example/"></noscript>' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N6c: <noscript><base href> in child interactive diagram rejected', ['unsupported-base'], () => {
+  expectFail('N6c: <noscript><base href> in child interactive diagram rejected', ['unsupported-base'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childHeadExtra: '<noscript><base href="./other/"></noscript>' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N7: Child diagram loads external CDN script', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N7: Child diagram loads external CDN script', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childHeadExtra: '<script src="https://cdn.example.com/lib.js"></script>' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8: Child diagram loads package-local external CSS', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8: Child diagram loads package-local external CSS', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childHeadExtra: '<link rel="stylesheet" href="shared.css">' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8b: Child diagram CSS url() with quoted filename containing whitespace rejected', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8b: Child diagram CSS url() with quoted filename containing whitespace rejected', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childCssExtra: ' body { background-image: url("local asset.png"); }' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8c: CSS comment markers inside quoted string literals do not swallow real url() declaration', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8c: CSS comment markers inside quoted string literals do not swallow real url() declaration', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childCssExtra: ' .legend::before { content: "/*" } body { background-image: url("local asset.png"); } .legend::after { content: "*/" }',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8d: Unquoted data: url containing /* does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8d: Unquoted data: url containing /* does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childCssExtra: ' :root { --icon: url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Ctext%3E/*%3C/text%3E%3C/svg%3E); } body { background-image: url("local asset.png"); }',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8e: Real CSS comment containing url( does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8e: Real CSS comment containing url( does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childCssExtra: ' /* url( */ body { background-image: url("local asset.png"); }',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N8f: Unquoted data: url with escaped ) and /* does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], () => {
+  expectFail('N8f: Unquoted data: url with escaped ) and /* does not swallow subsequent external url()', ['interactive-diagram-not-self-contained'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childCssExtra: ' :root { --icon: url(data:image/svg+xml,/*\\)x); } body { background-image: url("local asset.png"); }',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N9: Child citation has wrong commit SHA', ['citation-binding'], () => {
+  expectFail('N9: Child citation has wrong commit SHA', ['citation-binding'], async () => {
     const badCite = `<a href="https://example.com/org/demo/blob/${'a'.repeat(40)}/src/app.ts#L1-L3" data-source-id="demo" data-path="src/app.ts" data-start="1" data-end="3" data-revision="${'a'.repeat(40)}" class="cite"><span class="cite-id">demo</span><span class="cite-rest"> src/app.ts L1-L3</span></a>`;
     const f = buildFixture({ withArchify: false, withInteractive: true, overrideNode1Cite: badCite });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N10: Child citation line range out of bounds', ['source-range'], () => {
+  expectFail('N10: Child citation line range out of bounds', ['source-range'], async () => {
     const oobCite = citation(gitSource, 'src/app.ts', 1, 999, workRoot, workRoot).html;
     const f = buildFixture({ withArchify: false, withInteractive: true, overrideNode1Cite: oobCite });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N11: Child diagram removes all citations', ['citation-missing'], () => {
+  expectFail('N11: Child diagram removes all citations', ['citation-missing'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, overrideNode1Cite: '', overrideNode2Cite: '' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N12: Child diagram contains unmarked path:line text', ['citation-unmarked'], () => {
+  expectFail('N12: Child diagram contains unmarked path:line text', ['citation-unmarked'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, childBodyExtra: '<p>See src/app.ts:L1-L5</p>' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N13: Child citation missing class="cite"', ['interactive-diagram-cite-class'], () => {
+  expectFail('N13: Child citation missing class="cite"', ['interactive-diagram-cite-class'], async () => {
     const noClassCite = citation(gitSource, 'src/app.ts', 1, 3, workRoot, workRoot).html.replace(' class="cite"', '');
     const f = buildFixture({ withArchify: false, withInteractive: true, overrideNode1Cite: noClassCite });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N14: Orphan source-index entry referencing non-existent canvas node', ['interactive-diagram-node-binding'], () => {
+  expectFail('N14: Orphan source-index entry referencing non-existent canvas node', ['interactive-diagram-node-binding'], async () => {
     const c = citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html;
     const f = buildFixture({ withArchify: false, withInteractive: true, extraIndexEntry: `<article data-node-id="ghost">${c}</article>` });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N15: Active canvas node has 0 valid citations', ['interactive-diagram-node-binding'], () => {
+  expectFail('N15: Active canvas node has 0 valid citations', ['interactive-diagram-node-binding'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       extraCanvasNode: '<g class="node" data-node-id="n3"><rect/></g>',
       extraIndexEntry: '<article data-node-id="n3"><p>No cite</p></article>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N16: Hardcoded source URL literal inside <script>', ['interactive-diagram-script-source-url'], () => {
+  expectFail('N16: Hardcoded source URL literal inside <script>', ['interactive-diagram-script-source-url'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       childScript: `const u = "https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L2";`,
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N17: Child diagram outside report directory rejected', ['interactive-diagram-path'], () => {
+  expectFail('N17: Child diagram outside report directory rejected', ['interactive-diagram-path'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true, outsidePackageChild: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N18a: Duplicate ID between diagrams and interactiveDiagrams', ['interactive-diagram-ambiguous'], () => {
+  expectFail('N18a: Duplicate ID between diagrams and interactiveDiagrams', ['interactive-diagram-ambiguous'], async () => {
     const f = buildFixture({ withArchify: true, withInteractive: true, archifyId: 'dup', interactiveId: 'dup' });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir), runScript(checkPackageScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir), await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N18b: expectedIdentity missing interactiveDiagrams when interactiveDiagrams present', ['incremental-identity'], () => {
+  expectFail('N18b: expectedIdentity missing interactiveDiagrams when interactiveDiagrams present', ['incremental-identity'], async () => {
     const f = buildFixture({ withArchify: true, withInteractive: true, withLegacyExpectedIdentity: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N18c: expectedIdentity interactiveDiagrams mismatch', ['incremental-identity'], () => {
+  expectFail('N18c: expectedIdentity interactiveDiagrams mismatch', ['incremental-identity'], async () => {
     const f = buildFixture({ withArchify: true, withInteractive: true, withLegacyExpectedIdentity: true, withWrongExpectedInteractive: true });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N19: Plain HTML <fieldset><button data-node-id> list outside <svg> rejected', ['interactive-diagram-canvas'], () => {
+  expectFail('N19: Plain HTML <fieldset><button data-node-id> list outside <svg> rejected', ['interactive-diagram-canvas'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const html = readFileSync(f.interactivePath, 'utf8').replace(
       /<svg[\s\S]*?<\/svg>/i,
@@ -808,146 +849,148 @@ try {
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
   // Black-box live-diagram CLI flow guard tests (N20a/N20b/N23a-d)
-  for (const [label, badSpec, expectedMsg] of [
-    [
-      'N20a: live-diagram CLI rejects 1D vertical single-column list',
-      {
-        diagramId: 'bad-1d', citationMode: 'v3-strict', title: 'Bad', views: [{
-          id: 'v1', tabLabel: 'V1', width: 800, height: 600,
-          nodes: [0, 1, 2, 3].map(i => ({ id: `n${i}`, title: `N${i}`, tone: i % 2 ? 'blue' : 'green', x: 60, y: 40 + i * 110, w: 300, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] })),
-          edges: [],
-        }],
-      },
-      '1D single-column vertical list',
-    ],
-    [
-      'N20b: live-diagram CLI rejects monochrome >=4-node diagram',
-      {
-        diagramId: 'bad-mono', citationMode: 'v3-strict', title: 'Bad', views: [{
-          id: 'v1', tabLabel: 'V1', width: 900, height: 400,
-          nodes: [0, 1, 2, 3].map(i => ({ id: `n${i}`, title: `N${i}`, tone: 'blue', x: 40 + i * 210, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] })),
-          edges: [],
-        }],
-      },
-      'only 1 color tone',
-    ],
-    [
-      'N23a: live-diagram CLI rejects invalid edge certainty value',
-      {
-        diagramId: 'bad-cert', citationMode: 'v3-strict', title: 'Bad', views: [{
-          id: 'v1', tabLabel: 'V1', width: 800, height: 360,
-          nodes: [
-            { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
-            { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
-          ],
-          edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'maybe', points: [[220, 100], [340, 100]] }],
-        }],
-      },
-      'invalid certainty',
-    ],
-    [
-      'N23b: live-diagram CLI rejects unverified edge without visible label',
-      {
-        diagramId: 'bad-unv-lbl', citationMode: 'v3-strict', title: 'Bad', views: [{
-          id: 'v1', tabLabel: 'V1', width: 800, height: 360,
-          nodes: [
-            { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
-            { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
-          ],
-          edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'unverified', points: [[220, 100], [340, 100]], labelPos: [280, 100] }],
-        }],
-      },
-      'unverified edge requires non-empty visible label',
-    ],
-    [
-      'N23c: live-diagram CLI rejects unverified edge without finite labelPos',
-      {
-        diagramId: 'bad-unv-pos', citationMode: 'v3-strict', title: 'Bad', views: [{
-          id: 'v1', tabLabel: 'V1', width: 800, height: 360,
-          nodes: [
-            { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
-            { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
-          ],
-          edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'unverified', label: '候选消费', points: [[220, 100], [340, 100]] }],
-        }],
-      },
-      'unverified edge requires finite [x, y] labelPos',
-    ],
-    [
-      'N23d: live-diagram CLI rejects duplicate business view.id',
-      {
-        diagramId: 'bad-dup-view', citationMode: 'v3-strict', title: 'Bad', views: [
-          {
-            id: 'same', tabLabel: 'V1', width: 800, height: 360,
+  cases.add("flow-cli-negatives", async (results, workRoot) => {
+    for (const [label, badSpec, expectedMsg] of [
+      [
+        'N20a: live-diagram CLI rejects 1D vertical single-column list',
+        {
+          diagramId: 'bad-1d', citationMode: 'v3-strict', title: 'Bad', views: [{
+            id: 'v1', tabLabel: 'V1', width: 800, height: 600,
+            nodes: [0, 1, 2, 3].map(i => ({ id: `n${i}`, title: `N${i}`, tone: i % 2 ? 'blue' : 'green', x: 60, y: 40 + i * 110, w: 300, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] })),
+            edges: [],
+          }],
+        },
+        '1D single-column vertical list',
+      ],
+      [
+        'N20b: live-diagram CLI rejects monochrome >=4-node diagram',
+        {
+          diagramId: 'bad-mono', citationMode: 'v3-strict', title: 'Bad', views: [{
+            id: 'v1', tabLabel: 'V1', width: 900, height: 400,
+            nodes: [0, 1, 2, 3].map(i => ({ id: `n${i}`, title: `N${i}`, tone: 'blue', x: 40 + i * 210, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] })),
+            edges: [],
+          }],
+        },
+        'only 1 color tone',
+      ],
+      [
+        'N23a: live-diagram CLI rejects invalid edge certainty value',
+        {
+          diagramId: 'bad-cert', citationMode: 'v3-strict', title: 'Bad', views: [{
+            id: 'v1', tabLabel: 'V1', width: 800, height: 360,
             nodes: [
               { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
               { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
             ],
-            edges: [],
-          },
-          {
-            id: 'same', tabLabel: 'V2', width: 800, height: 360,
+            edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'maybe', points: [[220, 100], [340, 100]] }],
+          }],
+        },
+        'invalid certainty',
+      ],
+      [
+        'N23b: live-diagram CLI rejects unverified edge without visible label',
+        {
+          diagramId: 'bad-unv-lbl', citationMode: 'v3-strict', title: 'Bad', views: [{
+            id: 'v1', tabLabel: 'V1', width: 800, height: 360,
             nodes: [
               { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
               { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
             ],
-            edges: [],
-          },
-        ],
-      },
-      'Duplicate view id',
-    ],
-  ]) {
-    const outPath = resolve(workRoot, `${badSpec.diagramId}.html`);
-    const r = renderViaLiveDiagram('flow', badSpec, outPath, workRoot);
-    const combined = `${r.stderr}\n${r.stdout}`;
-    results.push({ name: label, expected: expectedMsg, passed: r.status === 1 && combined.includes(expectedMsg), detail: { exit: r.status, output: combined.trim() } });
-  }
+            edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'unverified', points: [[220, 100], [340, 100]], labelPos: [280, 100] }],
+          }],
+        },
+        'unverified edge requires non-empty visible label',
+      ],
+      [
+        'N23c: live-diagram CLI rejects unverified edge without finite labelPos',
+        {
+          diagramId: 'bad-unv-pos', citationMode: 'v3-strict', title: 'Bad', views: [{
+            id: 'v1', tabLabel: 'V1', width: 800, height: 360,
+            nodes: [
+              { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
+              { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
+            ],
+            edges: [{ id: 'e1', from: 'n1', to: 'n2', certainty: 'unverified', label: '候选消费', points: [[220, 100], [340, 100]] }],
+          }],
+        },
+        'unverified edge requires finite [x, y] labelPos',
+      ],
+      [
+        'N23d: live-diagram CLI rejects duplicate business view.id',
+        {
+          diagramId: 'bad-dup-view', citationMode: 'v3-strict', title: 'Bad', views: [
+            {
+              id: 'same', tabLabel: 'V1', width: 800, height: 360,
+              nodes: [
+                { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
+                { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
+              ],
+              edges: [],
+            },
+            {
+              id: 'same', tabLabel: 'V2', width: 800, height: 360,
+              nodes: [
+                { id: 'n1', title: 'N1', tone: 'blue', x: 40, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 1, 2, workRoot, workRoot).html] },
+                { id: 'n2', title: 'N2', tone: 'green', x: 340, y: 60, w: 180, h: 80, citations: [citation(gitSource, 'src/app.ts', 4, 5, workRoot, workRoot).html] },
+              ],
+              edges: [],
+            },
+          ],
+        },
+        'Duplicate view id',
+      ],
+    ]) {
+      const outPath = resolve(workRoot, `${badSpec.diagramId}.html`);
+      const r = await renderViaLiveDiagram('flow', badSpec, outPath, workRoot);
+      const combined = `${r.stderr}\n${r.stdout}`;
+      results.push({ name: label, expected: expectedMsg, passed: r.status === 1 && combined.includes(expectedMsg), detail: { exit: r.status, output: combined.trim() } });
+    }
+  });
 
   // === ACTIVE-ID FLAG, CLI ENTRY, WORKSPACE DIAGNOSTICS & UNVERIFIED EDGE TESTS ===
-  expectPass('P11: --check-active-ids ignores duplicate IDs inside inert HTML <template> and <noscript> subtrees', () => {
+  expectPass('P11: --check-active-ids ignores duplicate IDs inside inert HTML <template> and <noscript> subtrees', async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       reportBodyExtra: '<section id="sec-1"><p>active</p></section><template id="tpl-shell"><div id="sec-1">inert</div></template><noscript id="ns-shell"><div id="sec-1">inert</div></noscript>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
   });
 
-  expectFail('N21c: --check-active-ids catches duplicate ID on <template> and <noscript> active outer shells', ['anchor-duplicate'], () => {
+  expectFail('N21c: --check-active-ids catches duplicate ID on <template> and <noscript> active outer shells', ['anchor-duplicate'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       reportBodyExtra: '<template id="same-shell"><p>a</p></template><noscript id="same-shell"><p>b</p></noscript>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
   });
 
-  expectFail('N21d: --check-active-ids catches duplicate ID inside foreign SVG <template> (namespace-aware)', ['anchor-duplicate'], () => {
+  expectFail('N21d: --check-active-ids catches duplicate ID inside foreign SVG <template> (namespace-aware)', ['anchor-duplicate'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       reportBodyExtra: '<div id="svg-dup"></div><svg><template><g id="svg-dup"></g></template></svg>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
   });
 
-  expectFail('N21e: --check-active-ids catches duplicate ID inside foreign SVG <noscript> (namespace-aware)', ['anchor-duplicate'], () => {
+  expectFail('N21e: --check-active-ids catches duplicate ID inside foreign SVG <noscript> (namespace-aware)', ['anchor-duplicate'], async () => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       reportBodyExtra: '<div id="svg-ns-dup"></div><svg><noscript><g id="svg-ns-dup"></g></noscript></svg>',
     });
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids'])];
   });
 
-  {
+  cases.add("P12", async (results) => {
     const f = buildFixture({
       withArchify: false, withInteractive: true,
       reportBodyExtra: '<section id="dup-sec">A</section><section id="dup-sec">B</section>',
     });
-    const withFlag = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
-    const withoutFlag = runScript(checkReportScript, f.cfgPath, f.caseDir);
+    const withFlag = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+    const withoutFlag = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir);
     const hasDup = (withFlag.json?.failures ?? []).some(x => x.category === 'anchor-duplicate' && x.detail.includes('dup-sec'));
     results.push({
       name: 'N21a: Same active duplicate ID fails with --check-active-ids (anchor-duplicate) and preserves PASS without flag',
@@ -955,26 +998,26 @@ try {
       passed: withFlag.status === 1 && hasDup && withoutFlag.status === 0 && withoutFlag.json?.status === 'PASS',
       detail: { withFlagStatus: withFlag.status, withFlagFailures: withFlag.json?.failures, withoutFlagStatus: withoutFlag.status },
     });
-  }
+  });
 
-  {
+  cases.add("P13", async (results) => {
     const fV2 = buildFixture({ withArchify: true, withInteractive: false });
     const cfgV2 = JSON.parse(readFileSync(fV2.cfgPath, 'utf8'));
     cfgV2.contractVersion = 2;
     cfgV2.evidence = [{ sourceId: 'demo', href: `https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3`, path: 'src/app.ts', start: 1, end: 3 }];
     writeFileSync(fV2.cfgPath, JSON.stringify(cfgV2, null, 2), 'utf8');
-    const rV2 = runScript(checkReportScript, fV2.cfgPath, fV2.caseDir, ['--check-active-ids']);
+    const rV2 = await runScriptAsync(checkReportScript, fV2.cfgPath, fV2.caseDir, ['--check-active-ids']);
     const fV3 = buildFixture({ withArchify: false, withInteractive: true });
-    const rUnknown = runScript(checkReportScript, fV3.cfgPath, fV3.caseDir, ['--bogus-flag']);
+    const rUnknown = await runScriptAsync(checkReportScript, fV3.cfgPath, fV3.caseDir, ['--bogus-flag']);
     results.push({
       name: 'N21b: check-report.mjs rejects --check-active-ids on v2 and unknown flag on v3 with exit 2',
       kind: 'negative',
       passed: rV2.status === 2 && rUnknown.status === 2,
       detail: { v2Status: rV2.status, v2Stderr: rV2.stderr.trim(), unknownStatus: rUnknown.status, unknownStderr: rUnknown.stderr.trim() },
     });
-  }
+  });
 
-  {
+  cases.add("interactive-citations", async (results) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const matPath = resolve(f.caseDir, 'design.md');
     writeFileSync(matPath, '# design v1\n', 'utf8');
@@ -989,7 +1032,7 @@ try {
       { path: dirPath, sha256: 'c'.repeat(64) },
     ];
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    const r = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+    const r = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
     const wsFails = (r.json?.failures ?? []).filter(x => x.category === 'workspace-identity').map(x => x.detail);
     const hasMissing = wsFails.some(d => d.includes('file missing'));
     const hasMismatch = wsFails.some(d => d.includes('sha256 mismatch') && d.includes(staleSha) && d.includes(actualSha) && d.includes('rebuild check.json'));
@@ -1000,15 +1043,15 @@ try {
       passed: r.status === 1 && hasMissing && hasMismatch && hasDir,
       detail: wsFails,
     });
-  }
+  });
 
   // P12 (report half): Collision-prone special-char IDs + unverified edge rendered via external live-diagram CLI
   // pass check-report --check-active-ids & check-package (engine DOM ID uniqueness & computed styles covered in live-diagram)
-  {
+  cases.add("embedded-routes", async (results, workRoot) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const c2 = citation(gitSource, 'src/app.ts', 4, 5, dirname(f.interactivePath), workRoot).html;
-    const rRender = renderViaLiveDiagram('flow', {
+    const rRender = await renderViaLiveDiagram('flow', {
       diagramId: 'core-flow',
       citationMode: 'v3-strict',
       title: 'Collision & Unverified Test',
@@ -1038,24 +1081,24 @@ try {
         },
       ],
     }, f.interactivePath, f.caseDir);
-    const rCheck = rRender.status === 0 ? runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir) : { status: 9, json: null };
+    const rCheck = rRender.status === 0 ? (await runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir)) : { status: 9, json: null };
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    const rRep = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
-    const rPkg = runScript(checkPackageScript, f.cfgPath, f.caseDir);
+    const rRep = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+    const rPkg = await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir);
     results.push({
       name: 'P12-report: Collision-prone IDs & unverified edge via external live-diagram CLI pass check flow, check-report --check-active-ids & check-package',
       kind: 'positive',
       passed: rRender.status === 0 && rCheck.status === 0 && rCheck.json?.status === 'PASS' && rRep.status === 0 && rPkg.status === 0,
       detail: { render: rRender.status, check: rCheck.status, rep: rRep.status, pkg: rPkg.status, repFailures: rRep.json?.failures },
     });
-  }
+  });
 
   // === v10.x Report Integration & Contract Tests (deep geometry/CDP/DOM engine regressions live in skills/live-diagram) ===
-  {
+
     // P14 (report half): Multi-view deep-link (#view-resume) rendered via external live-diagram CLI passes cross-file anchor check
-    {
+    cases.add("P14", async (results, workRoot) => {
       const f = buildFixture({
         withArchify: false,
         withInteractive: true,
@@ -1063,7 +1106,7 @@ try {
       });
       const c1d = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
       const c2d = citation(gitSource, 'src/app.ts', 4, 5, dirname(f.interactivePath), workRoot).html;
-      const rRender = renderViaLiveDiagram('flow', {
+      const rRender = await renderViaLiveDiagram('flow', {
         diagramId: 'core-flow',
         citationMode: 'v3-strict',
         title: 'Deep Link Test',
@@ -1087,36 +1130,39 @@ try {
           },
         ],
       }, f.interactivePath, f.caseDir);
-      const rCheck = rRender.status === 0 ? runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir) : { status: 9, json: null };
+      const rCheck = rRender.status === 0 ? (await runLiveDiagramCli(['check', 'flow', f.interactivePath], f.caseDir)) : { status: 9, json: null };
       const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
       cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
       writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-      const rRep = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
-      const rPkg = runScript(checkPackageScript, f.cfgPath, f.caseDir);
+      const rRep = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+      const rPkg = await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir);
 
       results.push({
         name: 'P14-report: Multi-view #view-resume deep-link via external live-diagram CLI passes cross-file anchor check-report --check-active-ids & check-package',
         kind: 'positive',
         passed: rRender.status === 0 && rCheck.status === 0 && rCheck.json?.status === 'PASS' && rRep.status === 0 && rPkg.status === 0,
-        detail: { render: rRender.status, check: rCheck.status, repStatus: rRep.status, pkgStatus: rPkg.status, repFailures: rRep.json?.failures },
+        detail: { render: rRender.status, check: rCheck.status, repStatus: rRep.status, pkgStatus: rPkg.status,
+          repFailures: rRep.json?.failures, ...((!rCheck.json || rCheck.status !== 0) && {
+            checkReceipt: rCheck.json, checkStderr: rCheck.stderr,
+          }) },
       });
-    }
+    });
 
     // P15: v3 config omitting evidence PASS, while v2 config omitting evidence FAILS schema
-    {
+    cases.add("P15", async (results) => {
       const fV3 = buildFixture({ withArchify: false, withInteractive: true });
       const cfgV3 = JSON.parse(readFileSync(fV3.cfgPath, 'utf8'));
       delete cfgV3.evidence;
       writeFileSync(fV3.cfgPath, JSON.stringify(cfgV3, null, 2), 'utf8');
-      const rV3Rep = runScript(checkReportScript, fV3.cfgPath, fV3.caseDir, ['--check-active-ids']);
-      const rV3Pkg = runScript(checkPackageScript, fV3.cfgPath, fV3.caseDir);
+      const rV3Rep = await runScriptAsync(checkReportScript, fV3.cfgPath, fV3.caseDir, ['--check-active-ids']);
+      const rV3Pkg = await runScriptAsync(checkPackageScript, fV3.cfgPath, fV3.caseDir);
 
       const fV2 = buildFixture({ withArchify: true, withInteractive: false });
       const cfgV2 = JSON.parse(readFileSync(fV2.cfgPath, 'utf8'));
       cfgV2.contractVersion = 2;
       delete cfgV2.evidence;
       writeFileSync(fV2.cfgPath, JSON.stringify(cfgV2, null, 2), 'utf8');
-      const rV2Rep = runScript(checkReportScript, fV2.cfgPath, fV2.caseDir);
+      const rV2Rep = await runScriptAsync(checkReportScript, fV2.cfgPath, fV2.caseDir);
 
       results.push({
         name: 'P15: v3 check.json omitting evidence passes check-report & check-package; v2 omitting evidence fails schema',
@@ -1124,10 +1170,10 @@ try {
         passed: rV3Rep.status === 0 && rV3Pkg.status === 0 && rV2Rep.status === 2 && (rV2Rep.json?.failures ?? []).some(x => x.category === 'schema-input'),
         detail: { rV3Rep: rV3Rep.status, rV3Pkg: rV3Pkg.status, rV2Rep: rV2Rep.status },
       });
-    }
+    });
 
     // P16: build-check-config.mjs builds LF-only v3 config passing check-report & check-package
-    {
+    cases.add("P16", async (results) => {
       const f = buildFixture({ withArchify: false, withInteractive: true });
       const designFile = resolve(f.caseDir, 'design.md');
       writeFileSync(designFile, '# Design\n', 'utf8');
@@ -1141,11 +1187,11 @@ try {
         workspaceMaterials: ['design.md'],
         includeExpectedIdentity: true,
       }, null, 2), 'utf8');
-      const rBuild = spawnSync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
+      const rBuild = await runProcessAsync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
       const rawOut = rBuild.status === 0 ? readFileSync(cfgOut, 'utf8') : '';
       const lfOnly = rawOut.length > 0 && !rawOut.includes('\r\n') && rawOut.endsWith('\n');
-      const rRep = rBuild.status === 0 ? runScript(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids']) : { status: 9 };
-      const rPkg = rBuild.status === 0 ? runScript(checkPackageScript, cfgOut, f.caseDir) : { status: 9 };
+      const rRep = rBuild.status === 0 ? (await runScriptAsync(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids'])) : { status: 9 };
+      const rPkg = rBuild.status === 0 ? (await runScriptAsync(checkPackageScript, cfgOut, f.caseDir)) : { status: 9 };
 
       results.push({
         name: 'P16: build-check-config.mjs outputs UTF-8 LF v3 check.json (without redundant evidence) passing check-report & check-package',
@@ -1153,18 +1199,18 @@ try {
         passed: rBuild.status === 0 && lfOnly && rRep.status === 0 && rPkg.status === 0 && !JSON.parse(rawOut).evidence,
         detail: { buildExit: rBuild.status, lfOnly, repStatus: rRep.status, pkgStatus: rPkg.status, stderr: rBuild.stderr },
       });
-    }
+    });
 
     // P16b (H3): build-check-config.mjs preserves cross-repo Archify supplement inside expectedIdentity.diagrams
-    {
+    cases.add("P16b", async (results, workRoot) => {
       const gitRoot2 = resolve(workRoot, 'repo-git-2');
       mkdirSync(resolve(gitRoot2, 'lib'), { recursive: true });
       writeFileSync(resolve(gitRoot2, 'lib/peer.ts'), 'export const peer = 1;\nexport const peer2 = 2;\n', 'utf8');
       for (const args of [['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init2']]) {
-        const r = spawnSync('git', ['-C', gitRoot2, ...args], { env: gitEnv, encoding: 'utf8' });
+        const r = await runProcessAsync('git', ['-C', gitRoot2, ...args], { env: gitEnv, encoding: 'utf8' });
         if (r.status !== 0) throw new Error(`git2 ${args.join(' ')} failed: ${r.stderr}`);
       }
-      const gitRev2 = spawnSync('git', ['-C', gitRoot2, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      const gitRev2 = (await runProcessAsync('git', ['-C', gitRoot2, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim();
       const gitSource2 = { id: 'peer', kind: 'git', root: gitRoot2, revision: gitRev2, origin: 'https://example.com/org/peer.git', repoWeb: 'https://example.com/org/peer' };
 
       const f = buildFixture({ withArchify: true, withInteractive: false });
@@ -1197,10 +1243,10 @@ try {
         workspaceMaterials: [],
         includeExpectedIdentity: true,
       }, null, 2), 'utf8');
-      const rBuild = spawnSync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
+      const rBuild = await runProcessAsync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
       const built = rBuild.status === 0 ? JSON.parse(readFileSync(cfgOut, 'utf8')) : null;
-      const rRep = rBuild.status === 0 ? runScript(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids']) : { status: 9 };
-      const rPkg = rBuild.status === 0 ? runScript(checkPackageScript, cfgOut, f.caseDir) : { status: 9 };
+      const rRep = rBuild.status === 0 ? (await runScriptAsync(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids'])) : { status: 9 };
+      const rPkg = rBuild.status === 0 ? (await runScriptAsync(checkPackageScript, cfgOut, f.caseDir)) : { status: 9 };
       results.push({
         name: 'P16b: build-check-config.mjs syncs Archify cross-repo supplement into expectedIdentity.diagrams and passes check-report & check-package',
         kind: 'positive',
@@ -1210,10 +1256,10 @@ try {
           && rPkg.status === 0,
         detail: { buildExit: rBuild.status, expSupp: built?.expectedIdentity?.diagrams?.[0]?.supplement, repFailures: rRep.json?.failures, pkgFailures: rPkg.json?.failures },
       });
-    }
+    });
 
     // P19 (H1): Compact zero-diagram step-based HTML report with allowNoDiagrams: true passes build-check-config, check-report, check-package & delivery-audit
-    {
+    cases.add("P19", async (results) => {
       const f = buildFixture({ withArchify: false, withInteractive: false });
       const cfgIn = resolve(f.caseDir, 'compact-input.json');
       const cfgOut = resolve(f.caseDir, 'compact-check.json');
@@ -1225,10 +1271,10 @@ try {
         workspaceMaterials: [],
         includeExpectedIdentity: true,
       }, null, 2), 'utf8');
-      const rBuild = spawnSync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
-      const rRep = rBuild.status === 0 ? runScript(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids']) : { status: 9 };
-      const rPkg = rBuild.status === 0 ? runScript(checkPackageScript, cfgOut, f.caseDir) : { status: 9 };
-      const rAudit = spawnSync('python', [deliveryAuditScript, resolve(f.caseDir, 'pkg/report.html'), '--json'], { encoding: 'utf8' });
+      const rBuild = await runProcessAsync(process.execPath, [buildCfgScript, cfgIn, cfgOut], { cwd: f.caseDir, encoding: 'utf8' });
+      const rRep = rBuild.status === 0 ? (await runScriptAsync(checkReportScript, cfgOut, f.caseDir, ['--check-active-ids'])) : { status: 9 };
+      const rPkg = rBuild.status === 0 ? (await runScriptAsync(checkPackageScript, cfgOut, f.caseDir)) : { status: 9 };
+      const rAudit = await runProcessAsync('python', [deliveryAuditScript, resolve(f.caseDir, 'pkg/report.html'), '--json'], { encoding: 'utf8' });
       let auditJson = null;
       try { auditJson = JSON.parse(rAudit.stdout); } catch {}
       results.push({
@@ -1237,11 +1283,11 @@ try {
         passed: rBuild.status === 0 && rRep.status === 0 && rPkg.status === 0 && rAudit.status === 0 && auditJson?.status === 'PASS',
         detail: { buildExit: rBuild.status, repStatus: rRep.status, repFailures: rRep.json?.failures, pkgStatus: rPkg.status, pkgFailures: rPkg.json?.failures, auditStatus: auditJson?.status },
       });
-    }
+    });
 
     // P17 (report half): Native Windows Junction / POSIX directory symlink CLI invocation (isMainModule fix)
     // for remaining report scripts (citation-v3.mjs, build-check-config.mjs); diagram engine half lives in live-diagram
-    {
+    cases.add("P17", async (results, workRoot) => {
       const junctionDir = resolve(workRoot, 'skill-junction');
       let linked = false;
       try {
@@ -1254,8 +1300,8 @@ try {
         results.push({ name: 'P17-report: Junction CLI entry check', kind: 'positive', passed: false, detail: 'failed to create test junction' });
       } else {
         try {
-          const jCite = spawnSync(process.execPath, [resolve(junctionDir, 'scripts', 'citation-v3.mjs')], { encoding: 'utf8' });
-          const jBuild = spawnSync(process.execPath, [resolve(junctionDir, 'scripts', 'build-check-config.mjs')], { encoding: 'utf8' });
+          const jCite = await runProcessAsync(process.execPath, [resolve(junctionDir, 'scripts', 'citation-v3.mjs')], { encoding: 'utf8' });
+          const jBuild = await runProcessAsync(process.execPath, [resolve(junctionDir, 'scripts', 'build-check-config.mjs')], { encoding: 'utf8' });
           results.push({
             name: 'P17-report: Report CLI entries (citation-v3.mjs & build-check-config.mjs) invoked via Windows Junction/symlink exit 2 on missing args',
             kind: 'positive',
@@ -1268,17 +1314,17 @@ try {
           }
         }
       }
-    }
+    });
 
     // N29 (M2/R2#3): Unified v3 same-file/cross-file encoded & literal anchors, child <template> inertness, diagram-free local <base>, and v2 literal anchor preservation
-    {
+    cases.add("N29", async (results) => {
       const f = buildFixture({
         withArchify: false,
         withInteractive: true,
         reportBodyExtra: '<p><a href="#ns-fallback">ok</a><a href="#tpl-only">bad1</a><a href="other.html#other-tpl">bad2</a></p><noscript><p id="ns-fallback">fallback</p></noscript><template><div id="tpl-only">inert</div></template>',
       });
       writeFileSync(resolve(f.caseDir, 'pkg', 'other.html'), '<!doctype html><html><body><template><div id="other-tpl">inert</div></template><div id="live">ok</div></body></html>', 'utf8');
-      const rBad = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+      const rBad = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
       const missingDetails = (rBad.json?.failures ?? []).filter(x => x.category === 'anchor-missing').map(x => x.detail);
 
       const fGood = buildFixture({
@@ -1288,7 +1334,7 @@ try {
         childBodyExtra: '<template><style>.child-tpl{background:url(missing-in-child-diagram-tpl.png)}</style></template>',
       });
       writeFileSync(resolve(fGood.caseDir, 'pkg', 'other.html'), '<!doctype html><html><body><template><img src="unused-in-child-tpl.png"><style>.other-tpl{background:url(missing-in-other-tpl.png)}</style></template><div id="live">ok</div><div id="%E6%B5%81">literal-pct</div></body></html>', 'utf8');
-      const rGood = runScript(checkReportScript, fGood.cfgPath, fGood.caseDir, ['--check-active-ids']);
+      const rGood = await runScriptAsync(checkReportScript, fGood.cfgPath, fGood.caseDir, ['--check-active-ids']);
 
       // Diagram-free v3 report with local <base href="other.html"> aligns check-report & delivery-audit,
       // supports query+fragment (?mode=read#right), and audits local assets inside other.html (R3#1)
@@ -1302,7 +1348,7 @@ try {
       const cfgBaseOk = JSON.parse(readFileSync(fBaseOk.cfgPath, 'utf8'));
       cfgBaseOk.allowNoDiagrams = true;
       writeFileSync(fBaseOk.cfgPath, JSON.stringify(cfgBaseOk, null, 2), 'utf8');
-      const rBaseOk = runScript(checkReportScript, fBaseOk.cfgPath, fBaseOk.caseDir, ['--check-active-ids']);
+      const rBaseOk = await runScriptAsync(checkReportScript, fBaseOk.cfgPath, fBaseOk.caseDir, ['--check-active-ids']);
 
       const fBaseMissingAsset = buildFixture({
         withArchify: false,
@@ -1314,7 +1360,7 @@ try {
       const cfgBaseMissingAsset = JSON.parse(readFileSync(fBaseMissingAsset.cfgPath, 'utf8'));
       cfgBaseMissingAsset.allowNoDiagrams = true;
       writeFileSync(fBaseMissingAsset.cfgPath, JSON.stringify(cfgBaseMissingAsset, null, 2), 'utf8');
-      const rBaseMissingAsset = runScript(checkReportScript, fBaseMissingAsset.cfgPath, fBaseMissingAsset.caseDir, ['--check-active-ids']);
+      const rBaseMissingAsset = await runScriptAsync(checkReportScript, fBaseMissingAsset.cfgPath, fBaseMissingAsset.caseDir, ['--check-active-ids']);
 
       const fBaseBad = buildFixture({
         withArchify: false,
@@ -1326,7 +1372,7 @@ try {
       const cfgBaseBad = JSON.parse(readFileSync(fBaseBad.cfgPath, 'utf8'));
       cfgBaseBad.allowNoDiagrams = true;
       writeFileSync(fBaseBad.cfgPath, JSON.stringify(cfgBaseBad, null, 2), 'utf8');
-      const rBaseBad = runScript(checkReportScript, fBaseBad.cfgPath, fBaseBad.caseDir, ['--check-active-ids']);
+      const rBaseBad = await runScriptAsync(checkReportScript, fBaseBad.cfgPath, fBaseBad.caseDir, ['--check-active-ids']);
 
       // Historical v2 literal percent-encoded cross-file anchor & <base href="missing.html"> scan preserved
       const fV2Lit = buildFixture({
@@ -1339,7 +1385,7 @@ try {
       cfgV2Lit.contractVersion = 2;
       cfgV2Lit.evidence = [{ sourceId: 'demo', href: `https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3`, path: 'src/app.ts', start: 1, end: 3 }];
       writeFileSync(fV2Lit.cfgPath, JSON.stringify(cfgV2Lit, null, 2), 'utf8');
-      const rV2Lit = runScript(checkReportScript, fV2Lit.cfgPath, fV2Lit.caseDir);
+      const rV2Lit = await runScriptAsync(checkReportScript, fV2Lit.cfgPath, fV2Lit.caseDir);
 
       const fV2BaseMiss = buildFixture({
         withArchify: true,
@@ -1350,7 +1396,7 @@ try {
       cfgV2BaseMiss.contractVersion = 2;
       cfgV2BaseMiss.evidence = [{ sourceId: 'demo', href: `https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3`, path: 'src/app.ts', start: 1, end: 3 }];
       writeFileSync(fV2BaseMiss.cfgPath, JSON.stringify(cfgV2BaseMiss, null, 2), 'utf8');
-      const rV2BaseMiss = runScript(checkReportScript, fV2BaseMiss.cfgPath, fV2BaseMiss.caseDir);
+      const rV2BaseMiss = await runScriptAsync(checkReportScript, fV2BaseMiss.cfgPath, fV2BaseMiss.caseDir);
 
       results.push({
         name: 'N29: v3 unified anchor/template(<style>)/local-base(asset+query) parity & v2 preservation (M2/R2#3/R3#1-2)',
@@ -1376,10 +1422,10 @@ try {
           v2BaseMiss: rV2BaseMiss.json?.failures,
         },
       });
-    }
+    });
 
     // N28: Self-containment rejects empty string & #fragment on HTML runtime resource attrs while allowing CSS url(#filter)
-    {
+    cases.add("N28", async (results) => {
       const badSnippets = [
         ['empty script src', '<script src=""></script>'],
         ['empty img src', '<img src="">'],
@@ -1387,14 +1433,14 @@ try {
         ['empty link href', '<link rel="stylesheet" href="">'],
         ['empty object data', '<object data=""></object>'],
       ];
-      const badChecks = badSnippets.map(([lbl, snippet]) => {
+      const badChecks = await mapSeries(badSnippets, async ([lbl, snippet]) => {
         const f = buildFixture({ withArchify: false, withInteractive: true, childBodyExtra: snippet });
-        const r = runScript(checkReportScript, f.cfgPath, f.caseDir);
+        const r = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir);
         const hit = r.status === 1 && (r.json?.failures ?? []).some(x => x.category === 'interactive-diagram-not-self-contained');
         return { lbl, status: r.status, hit };
       });
       const fSvgCss = buildFixture({ withArchify: false, withInteractive: true, childCssExtra: ' .card-bg { filter: url(#card-shadow-v0); }' });
-      const rSvgCss = runScript(checkReportScript, fSvgCss.cfgPath, fSvgCss.caseDir);
+      const rSvgCss = await runScriptAsync(checkReportScript, fSvgCss.cfgPath, fSvgCss.caseDir);
 
       results.push({
         name: 'N28: Self-containment rejects empty/#fragment HTML resource attrs while keeping inline CSS url(#...) valid',
@@ -1402,10 +1448,10 @@ try {
         passed: badChecks.every(x => x.hit) && rSvgCss.status === 0,
         detail: { badChecks, svgCssStatus: rSvgCss.status },
       });
-    }
+    });
 
     // P18: Bundled assets/report-shell.html browser check (1440px & 390px, wide preview constrained, view/theme/drawer/WCAG tooltip, delivery-audit PASS)
-    {
+    cases.add("P18", async (results, workRoot) => {
       const shellDir = resolve(workRoot, 'shell-browser-test');
       mkdirSync(shellDir, { recursive: true });
       writeFileSync(resolve(shellDir, 'wide-light.png'), makePng(1440, 900));
@@ -1415,7 +1461,7 @@ try {
       let shellHtml = readFileSync(reportShellPath, 'utf8');
       const rawNoJsSafe = !/<html[^>]*data-js=/i.test(shellHtml) && !/<html[^>]*data-view=/i.test(shellHtml);
       // Verify pristine assets/report-shell.html itself passes delivery-audit.py
-      const auditBase = spawnSync('python', [deliveryAuditScript, reportShellPath, '--json'], { encoding: 'utf8' });
+      const auditBase = await runProcessAsync('python', [deliveryAuditScript, reportShellPath, '--json'], { encoding: 'utf8' });
       let auditBaseJson = null;
       try { auditBaseJson = JSON.parse(auditBase.stdout); } catch {}
 
@@ -1660,11 +1706,11 @@ try {
           && checkProbe(desktopProbe) && checkProbe(mobileProbe) && mobileProbe.reducedLayoutOk && nativeBridgeOk,
         detail: { rawNoJsSafe, auditBaseStatus: auditBaseJson?.status, desktopProbe, mobileProbe, nativeMouseBridgeProbe },
       });
-    }
-  }
+    });
+
 
   // P21: citation-v3.mjs textPattern symmetric body & unmarked-link regression (single-char, CJK-adjacent, Unicode suffix, Latin non-word-break, href#L)
-  {
+  cases.add("report-theme", async (results, workRoot) => {
     const validCite = citation(gitSource, 'src/app.ts', 1, 3, workRoot).html;
     const checkCite = bodyHtml => inspectCitations(
       `<!doctype html><html><body>${bodyHtml}<p>${validCite}</p></body></html>`,
@@ -1749,13 +1795,13 @@ try {
         failedBlock: blockResults.filter(x => !x.ok),
       },
     });
-  }
+  });
 
   // === v10.3 Interactive Entity Class Diagram & Consumer Strict-Mode Guard Tests (via external live-diagram CLI) ===
-  {
+  cases.add("class-structure", async (results, workRoot) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
-    const rRender = renderViaLiveDiagram('class', {
+    const rRender = await renderViaLiveDiagram('class', {
       diagramId: 'core-flow',
       citationMode: 'v3-strict',
       title: 'Demo Interactive Entity Class Diagram',
@@ -1814,14 +1860,14 @@ try {
         { id: 'r1', from: 'policy', to: 'policy-a0', kind: 'dependency', label: '约束运行', explanation: '策略约束运行。' },
       ],
     }, f.interactivePath, f.caseDir);
-    const rCheck = rRender.status === 0 ? runLiveDiagramCli(['check', 'class', f.interactivePath], f.caseDir) : { status: 9, json: null };
+    const rCheck = rRender.status === 0 ? (await runLiveDiagramCli(['check', 'class', f.interactivePath], f.caseDir)) : { status: 9, json: null };
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.interactiveDiagrams[0].kind = 'class';
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
 
-    const cr = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
-    const cp = runScript(checkPackageScript, f.cfgPath, f.caseDir);
+    const cr = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+    const cp = await runScriptAsync(checkPackageScript, f.cfgPath, f.caseDir);
 
     results.push({
       name: 'P22-report: external live-diagram CLI (class v3-strict, string + structured cite) render + check class pass check-report --check-active-ids & check-package',
@@ -1834,9 +1880,9 @@ try {
         checkPackage: { status: cp.status, failures: cp.json?.failures },
       },
     });
-  }
+  });
 
-  expectFail('N22a: interactive-class (kind:"class") without <svg class="rel-layer"> inside stage rejected even if legend SVG exists', ['interactive-diagram-canvas'], () => {
+  expectFail('N22a: interactive-class (kind:"class") without <svg class="rel-layer"> inside stage rejected even if legend SVG exists', ['interactive-diagram-canvas'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const html = `<!doctype html><html><body><div data-diagram-kind="interactive-class"><section class="entity-card" data-entity-id="t1" data-node-id="t1">Card</section></div><footer><svg width="10" height="10"></svg></footer><details id="diagram-source-index"><article data-node-id="t1">${c1}</article></details></body></html>`;
@@ -1845,10 +1891,10 @@ try {
     cfg.interactiveDiagrams[0].kind = 'class';
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N22b: default Flow diagram (no kind:"class") cannot bypass SVG check by adding data-diagram-kind="interactive-class"', ['interactive-diagram-canvas'], () => {
+  expectFail('N22b: default Flow diagram (no kind:"class") cannot bypass SVG check by adding data-diagram-kind="interactive-class"', ['interactive-diagram-canvas'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const html = `<!doctype html><html><body><div data-diagram-kind="interactive-class"><svg class="rel-layer"></svg><section class="entity-card" data-entity-id="t1" data-node-id="t1">Card</section></div><details id="diagram-source-index"><article data-node-id="t1">${c1}</article></details></body></html>`;
@@ -1856,10 +1902,10 @@ try {
     const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
-  expectFail('N22c: interactive-class missing data-entity-id card and duplicate canvas data-node-id rejected', ['interactive-diagram-canvas', 'interactive-diagram-node-binding'], () => {
+  expectFail('N22c: interactive-class missing data-entity-id card and duplicate canvas data-node-id rejected', ['interactive-diagram-canvas', 'interactive-diagram-node-binding'], async () => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const html = `<!doctype html><html><body><div data-diagram-kind="interactive-class"><svg class="rel-layer"></svg><section class="entity-card" data-entity-id="t1" data-node-id="t1"></section><section class="entity-card" data-entity-id="t1b" data-node-id="t1"></section><div class="entity-card"><div class="member-row" data-node-id="bad_card_member">x</div></div></div><details id="diagram-source-index"><article data-node-id="t1">${c1}</article><article data-node-id="bad_card_member">${c1}</article></details></body></html>`;
@@ -1868,11 +1914,11 @@ try {
     cfg.interactiveDiagrams[0].kind = 'class';
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    return [runScript(checkReportScript, f.cfgPath, f.caseDir)];
+    return [await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir)];
   });
 
   // N22d: isolated negative test ensuring inert <template>/<noscript> shells inside an otherwise valid entity card are never counted as active nodes
-  {
+  cases.add("class-cli-negatives", async (results, workRoot) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
     const c1 = citation(gitSource, 'src/app.ts', 1, 3, dirname(f.interactivePath), workRoot).html;
     const html = `<!doctype html><html><body><div data-diagram-kind="interactive-class"><svg class="rel-layer"></svg><section class="entity-card" data-entity-id="t1" data-node-id="t1"><template class="member-row" data-node-id="tpl_node"></template><noscript class="member-row" data-node-id="nos_node"></noscript></section></div><details id="diagram-source-index"><article data-node-id="t1">${c1}</article><article data-node-id="tpl_node">${c1}</article><article data-node-id="nos_node">${c1}</article></details></body></html>`;
@@ -1881,7 +1927,7 @@ try {
     cfg.interactiveDiagrams[0].kind = 'class';
     cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
     writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    const r = runScript(checkReportScript, f.cfgPath, f.caseDir);
+    const r = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir);
     const failures = r.json?.failures ?? [];
     const hasTplOrphan = failures.some(x => x.category === 'interactive-diagram-node-binding' && String(x.detail).includes('orphan source-index entry tpl_node'));
     const hasNosOrphan = failures.some(x => x.category === 'interactive-diagram-node-binding' && String(x.detail).includes('orphan source-index entry nos_node'));
@@ -1891,13 +1937,13 @@ try {
       passed: r.status !== 0 && r.json?.status === 'FAIL' && hasTplOrphan && hasNosOrphan,
       detail: { status: r.status, hasTplOrphan, hasNosOrphan, failures },
     });
-  }
+  });
 
   // N23: Consumer fail-closed guard when omitting citationMode (defaults to optional no-cite in live-diagram)
-  {
+  cases.add("class-report", async (results) => {
     // Flow omitting citationMode -> live-diagram render & check PASS, but check-report.mjs MUST fail closed
     const fFlow = buildFixture({ withArchify: false, withInteractive: true });
-    const rFlowRender = renderViaLiveDiagram('flow', {
+    const rFlowRender = await renderViaLiveDiagram('flow', {
       diagramId: 'core-flow',
       title: 'Optional Flow Missing Strict Mode',
       views: [{
@@ -1909,16 +1955,16 @@ try {
         edges: [{ id: 'e1', from: 'n1', to: 'n2', tone: 'blue', points: [[250, 124], [380, 124]], label: 'go', labelPos: [315, 124] }],
       }],
     }, fFlow.interactivePath, fFlow.caseDir);
-    const rFlowCheck = rFlowRender.status === 0 ? runLiveDiagramCli(['check', 'flow', fFlow.interactivePath], fFlow.caseDir) : { status: 9, json: null };
+    const rFlowCheck = rFlowRender.status === 0 ? (await runLiveDiagramCli(['check', 'flow', fFlow.interactivePath], fFlow.caseDir)) : { status: 9, json: null };
     const cfgFlow = JSON.parse(readFileSync(fFlow.cfgPath, 'utf8'));
     cfgFlow.interactiveDiagrams[0].sha256 = sha256File(fFlow.interactivePath);
     writeFileSync(fFlow.cfgPath, JSON.stringify(cfgFlow, null, 2), 'utf8');
-    const rFlowRep = runScript(checkReportScript, fFlow.cfgPath, fFlow.caseDir, ['--check-active-ids']);
+    const rFlowRep = await runScriptAsync(checkReportScript, fFlow.cfgPath, fFlow.caseDir, ['--check-active-ids']);
     const flowCats = new Set((rFlowRep.json?.failures ?? []).map(x => x.category));
 
     // Class omitting citationMode -> live-diagram render & check PASS, but check-report.mjs MUST fail closed
     const fClass = buildFixture({ withArchify: false, withInteractive: true });
-    const rClassRender = renderViaLiveDiagram('class', {
+    const rClassRender = await renderViaLiveDiagram('class', {
       diagramId: 'core-flow',
       title: 'Optional Class Missing Strict Mode',
       columns: 2,
@@ -1928,12 +1974,12 @@ try {
       ],
       relationships: [{ id: 'r1', from: 't1', to: 't2', kind: 'dependency', label: '约束' }],
     }, fClass.interactivePath, fClass.caseDir);
-    const rClassCheck = rClassRender.status === 0 ? runLiveDiagramCli(['check', 'class', fClass.interactivePath], fClass.caseDir) : { status: 9, json: null };
+    const rClassCheck = rClassRender.status === 0 ? (await runLiveDiagramCli(['check', 'class', fClass.interactivePath], fClass.caseDir)) : { status: 9, json: null };
     const cfgClass = JSON.parse(readFileSync(fClass.cfgPath, 'utf8'));
     cfgClass.interactiveDiagrams[0].kind = 'class';
     cfgClass.interactiveDiagrams[0].sha256 = sha256File(fClass.interactivePath);
     writeFileSync(fClass.cfgPath, JSON.stringify(cfgClass, null, 2), 'utf8');
-    const rClassRep = runScript(checkReportScript, fClass.cfgPath, fClass.caseDir, ['--check-active-ids']);
+    const rClassRep = await runScriptAsync(checkReportScript, fClass.cfgPath, fClass.caseDir, ['--check-active-ids']);
     const classCats = new Set((rClassRep.json?.failures ?? []).map(x => x.category));
 
     results.push({
@@ -1948,24 +1994,11 @@ try {
         class: { render: rClassRender.status, check: rClassCheck.status, repStatus: rClassRep.status, cats: [...classCats] },
       },
     });
-  }
+  });
 
   // =========================================================================
   // v10.5 (iteration-17): lifecycle + sequence integration & check-report-browser.mjs offload suite
   // =========================================================================
-  function runBrowserCheck(reportPath, extraArgs = [], cwd = workRoot) {
-    const started = Date.now();
-    const res = spawnSync(
-      process.execPath,
-      [checkReportBrowserScript, reportPath, '--live-diagram', liveDiagramCli, ...extraArgs],
-      { cwd, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
-    );
-    const elapsedMs = Date.now() - started;
-    let json = null;
-    try { json = JSON.parse((res.stdout || '').trim()); } catch {}
-    return { status: res.status, elapsedMs, stdout: res.stdout || '', stderr: res.stderr || '', json };
-  }
-
   function makeLifecycleSpec(cMode = 'v3-strict', includeInvalidUnverified = false) {
     const c1 = { source: gitSource, path: 'src/app.ts', start: 1, end: 3 };
     const c2 = { source: gitSource, path: 'src/app.ts', start: 4, end: 6 };
@@ -2045,10 +2078,10 @@ try {
 
   // P23: real live-diagram CLI lifecycle v3-strict + build-check-config expectedIdentity.kind + check-report + check-package
   let p23Fixture = null;
-  {
+  cases.add("P23", async (results) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
-    const rRender = renderViaLiveDiagram('lifecycle', makeLifecycleSpec('v3-strict'), f.interactivePath, f.caseDir);
-    const rCheck = rRender.status === 0 ? runLiveDiagramCli(['check', 'lifecycle', f.interactivePath], f.caseDir) : { status: 9, json: null };
+    const rRender = await renderViaLiveDiagram('lifecycle', makeLifecycleSpec('v3-strict'), f.interactivePath, f.caseDir);
+    const rCheck = rRender.status === 0 ? (await runLiveDiagramCli(['check', 'lifecycle', f.interactivePath], f.caseDir)) : { status: 9, json: null };
 
     const buildInPath = resolve(f.caseDir, 'build-in.json');
     const builtCfgPath = resolve(f.caseDir, 'built-check.json');
@@ -2060,10 +2093,10 @@ try {
       workspaceMaterials: [],
       includeExpectedIdentity: true,
     }, null, 2), 'utf8');
-    const rBuild = spawnSync(process.execPath, [buildCfgScript, buildInPath, builtCfgPath, '--skill-root', skillRoot], { cwd: f.caseDir, encoding: 'utf8' });
+    const rBuild = await runProcessAsync(process.execPath, [buildCfgScript, buildInPath, builtCfgPath, '--skill-root', skillRoot], { cwd: f.caseDir, encoding: 'utf8' });
     const builtCfg = existsSync(builtCfgPath) ? JSON.parse(readFileSync(builtCfgPath, 'utf8')) : null;
-    const cr = rBuild.status === 0 ? runScript(checkReportScript, builtCfgPath, f.caseDir, ['--check-active-ids']) : { status: 9, json: null };
-    const cp = rBuild.status === 0 ? runScript(checkPackageScript, builtCfgPath, f.caseDir) : { status: 9, json: null };
+    const cr = rBuild.status === 0 ? (await runScriptAsync(checkReportScript, builtCfgPath, f.caseDir, ['--check-active-ids'])) : { status: 9, json: null };
+    const cp = rBuild.status === 0 ? (await runScriptAsync(checkPackageScript, builtCfgPath, f.caseDir)) : { status: 9, json: null };
     if (rBuild.status === 0 && cr.status === 0 && cp.status === 0) p23Fixture = { ...f, builtCfgPath };
 
     results.push({
@@ -2081,14 +2114,14 @@ try {
         checkPackage: { status: cp.status, failures: cp.json?.failures },
       },
     });
-  }
+  }, { serial: true });
 
   // P24: real live-diagram CLI sequence (Git SHA + #sequence-meta expectedLinks narrow exemption + tabs + unverified msg)
   let p24Fixture = null;
-  {
+  cases.add("P24", async (results) => {
     const f = buildFixture({ withArchify: false, withInteractive: true });
-    const rRender = renderViaLiveDiagram('sequence', makeSequenceSpec('v3-strict', true), f.interactivePath, f.caseDir);
-    const rCheck = rRender.status === 0 ? runLiveDiagramCli(['check', 'sequence', f.interactivePath], f.caseDir) : { status: 9, json: null };
+    const rRender = await renderViaLiveDiagram('sequence', makeSequenceSpec('v3-strict', true), f.interactivePath, f.caseDir);
+    const rCheck = rRender.status === 0 ? (await runLiveDiagramCli(['check', 'sequence', f.interactivePath], f.caseDir)) : { status: 9, json: null };
 
     const buildInPath = resolve(f.caseDir, 'build-in.json');
     const builtCfgPath = resolve(f.caseDir, 'built-check.json');
@@ -2100,10 +2133,10 @@ try {
       workspaceMaterials: [],
       includeExpectedIdentity: true,
     }, null, 2), 'utf8');
-    const rBuild = spawnSync(process.execPath, [buildCfgScript, buildInPath, builtCfgPath, '--skill-root', skillRoot], { cwd: f.caseDir, encoding: 'utf8' });
+    const rBuild = await runProcessAsync(process.execPath, [buildCfgScript, buildInPath, builtCfgPath, '--skill-root', skillRoot], { cwd: f.caseDir, encoding: 'utf8' });
     const builtCfg = existsSync(builtCfgPath) ? JSON.parse(readFileSync(builtCfgPath, 'utf8')) : null;
-    const cr = rBuild.status === 0 ? runScript(checkReportScript, builtCfgPath, f.caseDir, ['--check-active-ids']) : { status: 9, json: null };
-    const cp = rBuild.status === 0 ? runScript(checkPackageScript, builtCfgPath, f.caseDir) : { status: 9, json: null };
+    const cr = rBuild.status === 0 ? (await runScriptAsync(checkReportScript, builtCfgPath, f.caseDir, ['--check-active-ids'])) : { status: 9, json: null };
+    const cp = rBuild.status === 0 ? (await runScriptAsync(checkPackageScript, builtCfgPath, f.caseDir)) : { status: 9, json: null };
     if (rBuild.status === 0 && cr.status === 0 && cp.status === 0) p24Fixture = { ...f, builtCfgPath };
 
     results.push({
@@ -2121,10 +2154,10 @@ try {
         checkPackage: { status: cp.status, failures: cp.json?.failures },
       },
     });
-  }
+  }, { serial: true });
 
   // Helper to clone a clean P23/P24 fixture directory, verify HTML/cfg mutation hit, and assert check-report failure
-  function cloneAndCheckMutation(srcFixture, expectedCategories, name, mutateFn) {
+  async function cloneAndCheckMutation(results, srcFixture, expectedCategories, name, mutateFn) {
     caseCounter += 1;
     const caseDir = resolve(workRoot, `case-clone-${caseCounter}`);
     cpSync(srcFixture.caseDir, caseDir, { recursive: true });
@@ -2145,151 +2178,157 @@ try {
     }
     if (typeof mutated.patchCfg === 'function') mutated.patchCfg(cfg);
     writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-    const r = runScript(checkReportScript, cfgPath, caseDir, ['--check-active-ids']);
+    const r = await runScriptAsync(checkReportScript, cfgPath, caseDir, ['--check-active-ids']);
     const cats = new Set((r.json?.failures ?? []).map(x => x.category));
     const ok = r.status === 1 && r.json?.status === 'FAIL' && expectedCategories.every(c => cats.has(c));
     results.push({ name, kind: 'negative', passed: ok, expected: expectedCategories, observed: [...cats] });
   }
 
-  if (p24Fixture) {
-    // N24a: #sequence-meta unverified URL + executable <script> source URL
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-script-source-url'], 'N24a-1: #sequence-meta expectedLinks containing unverified Git URL rejected', ({ html }) => {
-      const target = '"expectedLinks":';
-      const idx = html.indexOf(target);
-      if (idx === -1) return { hit: false, html };
-      const patched = html.replace(
-        '"msg:id:m2":[]',
-        `"msg:id:m2":[{"kind":"cite","href":"https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3","label":"demo src/app.ts L1-L3"}]`,
-      );
-      return { hit: patched !== html, html: patched };
-    });
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-script-source-url'], 'N24a-2: executable <script> inside sequence containing Git blob URL rejected', ({ html }) => {
-      const marker = '</body>';
-      const injected = `<script>window.__leak = "https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3";</script></body>`;
-      return { hit: html.includes(marker), html: html.replace(marker, injected) };
-    });
+  cases.add("P24-static-negatives", async (results) => {
+    if (p24Fixture) {
+      // N24a: #sequence-meta unverified URL + executable <script> source URL
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-script-source-url'], 'N24a-1: #sequence-meta expectedLinks containing unverified Git URL rejected', ({ html }) => {
+        const target = '"expectedLinks":';
+        const idx = html.indexOf(target);
+        if (idx === -1) return { hit: false, html };
+        const patched = html.replace(
+          '"msg:id:m2":[]',
+          `"msg:id:m2":[{"kind":"cite","href":"https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3","label":"demo src/app.ts L1-L3"}]`,
+        );
+        return { hit: patched !== html, html: patched };
+      });
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-script-source-url'], 'N24a-2: executable <script> inside sequence containing Git blob URL rejected', ({ html }) => {
+        const marker = '</body>';
+        const injected = `<script>window.__leak = "https://example.com/org/demo/blob/${gitRev}/src/app.ts#L1-L3";</script></body>`;
+        return { hit: html.includes(marker), html: html.replace(marker, injected) };
+      });
 
-    // N24b: optional lifecycle & sequence (with full valid citations!) rejected by check-report.mjs
-    for (const [knd, specObj] of [['lifecycle', makeLifecycleSpec('optional')], ['sequence', makeSequenceSpec('optional', false)]]) {
-      const f = buildFixture({ withArchify: false, withInteractive: true });
-      const rr = renderViaLiveDiagram(knd, specObj, f.interactivePath, f.caseDir);
-      const rc = rr.status === 0 ? runLiveDiagramCli(['check', knd, f.interactivePath], f.caseDir) : { status: 9 };
-      const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
-      cfg.interactiveDiagrams[0].kind = knd;
-      cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
-      writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
-      const rep = runScript(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
-      const cats = new Set((rep.json?.failures ?? []).map(x => x.category));
-      results.push({
-        name: `N24b (${knd}): optional citationMode with valid citations passes live-diagram check but fails closed in check-report.mjs`,
-        kind: 'negative',
-        passed: rr.status === 0 && rc.status === 0 && rep.status === 1 && cats.has('interactive-diagram-canvas'),
-        expected: ['interactive-diagram-canvas'],
-        observed: [...cats],
+      // N24b: optional lifecycle & sequence (with full valid citations!) rejected by check-report.mjs
+      for (const [knd, specObj] of [['lifecycle', makeLifecycleSpec('optional')], ['sequence', makeSequenceSpec('optional', false)]]) {
+        const f = buildFixture({ withArchify: false, withInteractive: true });
+        const rr = await renderViaLiveDiagram(knd, specObj, f.interactivePath, f.caseDir);
+        const rc = rr.status === 0 ? (await runLiveDiagramCli(['check', knd, f.interactivePath], f.caseDir)) : { status: 9 };
+        const cfg = JSON.parse(readFileSync(f.cfgPath, 'utf8'));
+        cfg.interactiveDiagrams[0].kind = knd;
+        cfg.interactiveDiagrams[0].sha256 = sha256File(f.interactivePath);
+        writeFileSync(f.cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+        const rep = await runScriptAsync(checkReportScript, f.cfgPath, f.caseDir, ['--check-active-ids']);
+        const cats = new Set((rep.json?.failures ?? []).map(x => x.category));
+        results.push({
+          name: `N24b (${knd}): optional citationMode with valid citations passes live-diagram check but fails closed in check-report.mjs`,
+          kind: 'negative',
+          passed: rr.status === 0 && rc.status === 0 && rep.status === 1 && cats.has('interactive-diagram-canvas'),
+          expected: ['interactive-diagram-canvas'],
+          observed: [...cats],
+        });
+      }
+
+      // N24c: source-index alias + plain ref-link inside article rejected
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-node-binding'], 'N24c-1: data-diagram-source-index alias cannot substitute #diagram-source-index', ({ html }) => {
+        const patched = html.replace('id="diagram-source-index"', 'data-diagram-source-index="1"');
+        return { hit: patched !== html, html: patched };
+      });
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-cite-class'], 'N24c-2: plain ref-link inside #diagram-source-index article (even on unverified msg) rejected', ({ html }) => {
+        const marker = '<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="unverified">';
+        const idx = html.indexOf(marker);
+        if (idx === -1) return { hit: false, html };
+        const artEnd = html.indexOf('</article>', idx);
+        if (artEnd === -1) return { hit: false, html };
+        const patched = html.slice(0, artEnd) + '<a class="ref-link" href="https://example.com/docs">docs</a>' + html.slice(artEnd);
+        return { hit: true, html: patched };
+      });
+
+      // N24d: forged unverified mismatch & missing .is-unverified class
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-canvas', 'interactive-diagram-node-binding'], 'N24d-1: sequence msg missing .is-unverified or mismatching <article> data-certainty rejected when skipping cites', ({ html }) => {
+        const p1 = html.replaceAll('msg-label-trigger is-unverified', 'msg-label-trigger');
+        const p2 = p1.replace('<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="unverified">', '<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="verified">');
+        return { hit: p1 !== html && p2 !== p1, html: p2 };
+      });
+
+      // N24e: flow spoofing interactive-sequence & cross-panel certainty inconsistency
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-canvas'], 'N24e: flow config cannot pass with data-diagram-kind="interactive-sequence"', ({ html }) => ({
+        hit: true,
+        html,
+        patchCfg: (c) => {
+          delete c.interactiveDiagrams[0].kind;
+          c.expectedIdentity.interactiveDiagrams[0] = { id: c.interactiveDiagrams[0].id, html: c.interactiveDiagrams[0].sha256 };
+        },
+      }));
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-node-binding'], 'N24f: sequence tabs cross-panel certainty conflict on shared msg:id:m1 rejected', ({ html }) => {
+        const first = html.indexOf('data-item-id="msg:id:m1"');
+        const second = first !== -1 ? html.indexOf('data-item-id="msg:id:m1"', first + 10) : -1;
+        if (second === -1) return { hit: false, html };
+        const snipEnd = html.indexOf('>', second);
+        const oldTag = html.slice(html.lastIndexOf('<g ', second), snipEnd + 1);
+        const newTag = oldTag.replace('msg-label-trigger', 'msg-label-trigger is-unverified').replace('data-certainty="verified"', 'data-certainty="unverified"');
+        const patched = html.slice(0, html.lastIndexOf('<g ', second)) + newTag + html.slice(snipEnd + 1);
+        return { hit: patched !== html, html: patched };
+      });
+
+      // N24g: build-check-config rejects kind:"erd" and expectedIdentity detects sequence->lifecycle kind tampering
+      {
+        const badIn = resolve(p24Fixture.caseDir, 'bad-kind-in.json');
+        writeFileSync(badIn, JSON.stringify({
+          report: 'pkg/report.html',
+          sources: [{ ...gitSource, root: relative(p24Fixture.caseDir, gitRoot).split('\\').join('/') }],
+          diagrams: [],
+          interactiveDiagrams: [{ id: 'core-flow', html: 'pkg/diagrams/core-flow.html', kind: 'erd' }],
+          workspaceMaterials: [],
+        }), 'utf8');
+        const rBad = await runProcessAsync(process.execPath, [buildCfgScript, badIn, resolve(p24Fixture.caseDir, 'bad-out.json')], { cwd: p24Fixture.caseDir, encoding: 'utf8' });
+        results.push({
+          name: 'N24g-1: build-check-config rejects invalid kind="erd"',
+          kind: 'negative',
+          passed: rBad.status === 2 && rBad.stderr.includes('kind must be'),
+          detail: { status: rBad.status, stderr: rBad.stderr.trim() },
+        });
+      }
+      await cloneAndCheckMutation(results, p24Fixture, ['incremental-identity', 'interactive-diagram-canvas'], 'N24g-2: tampering kind in expectedIdentity.interactiveDiagrams triggers incremental-identity failure', ({ html }) => ({
+        hit: true,
+        html,
+        patchCfg: (c) => {
+          c.interactiveDiagrams[0].kind = 'lifecycle';
+        },
+      }));
+    }
+  }, { serial: true, after: ['P24'] });
+
+  cases.add("P24-browser-negatives", async (results) => {
+    if (p24Fixture) {
+      await cloneAndCheckMutation(results, p24Fixture, ['interactive-diagram-script-source-url'], 'N24h-2: extra blob URL field inside verified #sequence-meta expectedLinks entry rejected', ({ html }) => {
+        const m = /<script id="sequence-meta" type="application\/json">([\s\S]*?)<\/script>/i.exec(html);
+        if (!m) return { hit: false, html };
+        const meta = JSON.parse(m[1]);
+        const key = Object.keys(meta.expectedLinks || {})[0];
+        if (!key || !Array.isArray(meta.expectedLinks[key]) || !meta.expectedLinks[key][0]) return { hit: false, html };
+        meta.expectedLinks[key][0].extra = `https://example.com/demo/repo/blob/${gitSource.revision}/src/secret.ts#L9`;
+        const patched = html.replace(m[0], `<script id="sequence-meta" type="application/json">${JSON.stringify(meta)}</script>`);
+        return { hit: patched !== html, html: patched };
       });
     }
+  }, { serial: true, after: ['P24'] });
 
-    // N24c: source-index alias + plain ref-link inside article rejected
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-node-binding'], 'N24c-1: data-diagram-source-index alias cannot substitute #diagram-source-index', ({ html }) => {
-      const patched = html.replace('id="diagram-source-index"', 'data-diagram-source-index="1"');
-      return { hit: patched !== html, html: patched };
-    });
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-cite-class'], 'N24c-2: plain ref-link inside #diagram-source-index article (even on unverified msg) rejected', ({ html }) => {
-      const marker = '<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="unverified">';
-      const idx = html.indexOf(marker);
-      if (idx === -1) return { hit: false, html };
-      const artEnd = html.indexOf('</article>', idx);
-      if (artEnd === -1) return { hit: false, html };
-      const patched = html.slice(0, artEnd) + '<a class="ref-link" href="https://example.com/docs">docs</a>' + html.slice(artEnd);
-      return { hit: true, html: patched };
-    });
-
-    // N24d: forged unverified mismatch & missing .is-unverified class
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-canvas', 'interactive-diagram-node-binding'], 'N24d-1: sequence msg missing .is-unverified or mismatching <article> data-certainty rejected when skipping cites', ({ html }) => {
-      const p1 = html.replaceAll('msg-label-trigger is-unverified', 'msg-label-trigger');
-      const p2 = p1.replace('<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="unverified">', '<article class="idx-item" data-item-id="msg:id:m2" data-msg-id="m2" data-certainty="verified">');
-      return { hit: p1 !== html && p2 !== p1, html: p2 };
-    });
-
-    // N24e: flow spoofing interactive-sequence & cross-panel certainty inconsistency
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-canvas'], 'N24e: flow config cannot pass with data-diagram-kind="interactive-sequence"', ({ html }) => ({
-      hit: true,
-      html,
-      patchCfg: (c) => {
-        delete c.interactiveDiagrams[0].kind;
-        c.expectedIdentity.interactiveDiagrams[0] = { id: c.interactiveDiagrams[0].id, html: c.interactiveDiagrams[0].sha256 };
-      },
-    }));
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-node-binding'], 'N24f: sequence tabs cross-panel certainty conflict on shared msg:id:m1 rejected', ({ html }) => {
-      const first = html.indexOf('data-item-id="msg:id:m1"');
-      const second = first !== -1 ? html.indexOf('data-item-id="msg:id:m1"', first + 10) : -1;
-      if (second === -1) return { hit: false, html };
-      const snipEnd = html.indexOf('>', second);
-      const oldTag = html.slice(html.lastIndexOf('<g ', second), snipEnd + 1);
-      const newTag = oldTag.replace('msg-label-trigger', 'msg-label-trigger is-unverified').replace('data-certainty="verified"', 'data-certainty="unverified"');
-      const patched = html.slice(0, html.lastIndexOf('<g ', second)) + newTag + html.slice(snipEnd + 1);
-      return { hit: patched !== html, html: patched };
-    });
-
-    // N24g: build-check-config rejects kind:"erd" and expectedIdentity detects sequence->lifecycle kind tampering
-    {
-      const badIn = resolve(p24Fixture.caseDir, 'bad-kind-in.json');
-      writeFileSync(badIn, JSON.stringify({
-        report: 'pkg/report.html',
-        sources: [{ ...gitSource, root: relative(p24Fixture.caseDir, gitRoot).split('\\').join('/') }],
-        diagrams: [],
-        interactiveDiagrams: [{ id: 'core-flow', html: 'pkg/diagrams/core-flow.html', kind: 'erd' }],
-        workspaceMaterials: [],
-      }), 'utf8');
-      const rBad = spawnSync(process.execPath, [buildCfgScript, badIn, resolve(p24Fixture.caseDir, 'bad-out.json')], { cwd: p24Fixture.caseDir, encoding: 'utf8' });
-      results.push({
-        name: 'N24g-1: build-check-config rejects invalid kind="erd"',
-        kind: 'negative',
-        passed: rBad.status === 2 && rBad.stderr.includes('kind must be'),
-        detail: { status: rBad.status, stderr: rBad.stderr.trim() },
+  cases.add("P23-browser-negatives", async (results) => {
+    if (p23Fixture) {
+      await cloneAndCheckMutation(results, p23Fixture, ['interactive-diagram-canvas'], 'N24d-2: lifecycle unverified tr-trigger missing .edge-unverified rejected', ({ html }) => {
+        const patched = html.replace('class="edge-label-group edge-unverified tr-trigger"', 'class="edge-label-group edge-blue tr-trigger"');
+        return { hit: patched !== html, html: patched };
+      });
+      await cloneAndCheckMutation(results, p23Fixture, ['interactive-diagram-node-binding'], 'N24h-1: replacing <details id="diagram-source-index"> with <div id="diagram-source-index"> rejected', ({ html }) => {
+        const m = /<details\b[^>]*id="diagram-source-index"[^>]*>/.exec(html);
+        if (!m) return { hit: false, html };
+        const idx = m.index;
+        const endTag = html.indexOf('</details>', idx);
+        if (endTag === -1) return { hit: false, html };
+        const patched = html.slice(0, idx) + '<div id="diagram-source-index">' + html.slice(idx + m[0].length, endTag) + '</div>' + html.slice(endTag + '</details>'.length);
+        return { hit: true, html: patched };
       });
     }
-    cloneAndCheckMutation(p24Fixture, ['incremental-identity', 'interactive-diagram-canvas'], 'N24g-2: tampering kind in expectedIdentity.interactiveDiagrams triggers incremental-identity failure', ({ html }) => ({
-      hit: true,
-      html,
-      patchCfg: (c) => {
-        c.interactiveDiagrams[0].kind = 'lifecycle';
-      },
-    }));
-  }
-
-  if (p24Fixture) {
-    cloneAndCheckMutation(p24Fixture, ['interactive-diagram-script-source-url'], 'N24h-2: extra blob URL field inside verified #sequence-meta expectedLinks entry rejected', ({ html }) => {
-      const m = /<script id="sequence-meta" type="application\/json">([\s\S]*?)<\/script>/i.exec(html);
-      if (!m) return { hit: false, html };
-      const meta = JSON.parse(m[1]);
-      const key = Object.keys(meta.expectedLinks || {})[0];
-      if (!key || !Array.isArray(meta.expectedLinks[key]) || !meta.expectedLinks[key][0]) return { hit: false, html };
-      meta.expectedLinks[key][0].extra = `https://example.com/demo/repo/blob/${gitSource.revision}/src/secret.ts#L9`;
-      const patched = html.replace(m[0], `<script id="sequence-meta" type="application/json">${JSON.stringify(meta)}</script>`);
-      return { hit: patched !== html, html: patched };
-    });
-  }
-
-  if (p23Fixture) {
-    cloneAndCheckMutation(p23Fixture, ['interactive-diagram-canvas'], 'N24d-2: lifecycle unverified tr-trigger missing .edge-unverified rejected', ({ html }) => {
-      const patched = html.replace('class="edge-label-group edge-unverified tr-trigger"', 'class="edge-label-group edge-blue tr-trigger"');
-      return { hit: patched !== html, html: patched };
-    });
-    cloneAndCheckMutation(p23Fixture, ['interactive-diagram-node-binding'], 'N24h-1: replacing <details id="diagram-source-index"> with <div id="diagram-source-index"> rejected', ({ html }) => {
-      const m = /<details\b[^>]*id="diagram-source-index"[^>]*>/.exec(html);
-      if (!m) return { hit: false, html };
-      const idx = m.index;
-      const endTag = html.indexOf('</details>', idx);
-      if (endTag === -1) return { hit: false, html };
-      const patched = html.slice(0, idx) + '<div id="diagram-source-index">' + html.slice(idx + m[0].length, endTag) + '</div>' + html.slice(endTag + '</details>'.length);
-      return { hit: true, html: patched };
-    });
-  }
+  }, { serial: true, after: ['P23'] });
 
   // P25: Full 4-diagram F-03 offload drill (flow tabs + class + lifecycle + sequence + real valid PNG static previews + build-check-config + check-report-browser)
   let p25Drill = null;
-  {
+  cases.add("P25", async (results) => {
     caseCounter += 1;
     const drillDir = resolve(workRoot, `case-drill-${caseCounter}`);
     const pkgDir = resolve(drillDir, 'pkg');
@@ -2347,10 +2386,15 @@ try {
     ];
 
     let allRendered = true;
+    const diagramFailures = [];
     for (const ds of dSpecs) {
-      const rr = renderViaLiveDiagram(ds.kind, ds.spec, ds.path, drillDir);
-      const rc = rr.status === 0 ? runLiveDiagramCli(['check', ds.kind, ds.path], drillDir) : { status: 9 };
-      if (rr.status !== 0 || rc.status !== 0) allRendered = false;
+      const rr = await renderViaLiveDiagram(ds.kind, ds.spec, ds.path, drillDir);
+      const rc = rr.status === 0 ? (await runLiveDiagramCli(['check', ds.kind, ds.path], drillDir)) : { status: 9 };
+      if (rr.status !== 0 || rc.status !== 0) {
+        allRendered = false;
+        diagramFailures.push({ diagram: ds.id, render: rr.status, renderStderr: rr.stderr,
+          check: rc.status, receipt: rc.json, checkStderr: rc.stderr });
+      }
     }
 
     // Valid static Archify artifact & dual-theme real PNG previews
@@ -2450,12 +2494,12 @@ try {
       workspaceMaterials: [],
       includeExpectedIdentity: true,
     }, null, 2), 'utf8');
-    const rb = spawnSync(process.execPath, [buildCfgScript, buildIn, cfgPath, '--skill-root', skillRoot], { cwd: drillDir, encoding: 'utf8' });
-    const cr = rb.status === 0 ? runScript(checkReportScript, cfgPath, drillDir, ['--check-active-ids']) : { status: 9 };
-    const cp = rb.status === 0 ? runScript(checkPackageScript, cfgPath, drillDir) : { status: 9 };
-    const da = spawnSync('python', [deliveryAuditScript, reportPath, '--json'], { cwd: drillDir, encoding: 'utf8' });
+    const rb = await runProcessAsync(process.execPath, [buildCfgScript, buildIn, cfgPath, '--skill-root', skillRoot], { cwd: drillDir, encoding: 'utf8' });
+    const cr = rb.status === 0 ? (await runScriptAsync(checkReportScript, cfgPath, drillDir, ['--check-active-ids'])) : { status: 9 };
+    const cp = rb.status === 0 ? (await runScriptAsync(checkPackageScript, cfgPath, drillDir)) : { status: 9 };
+    const da = await runProcessAsync('python', [deliveryAuditScript, reportPath, '--json'], { cwd: drillDir, encoding: 'utf8' });
     const browserOut = resolve(recDir, 'report-browser.json');
-    const br = rb.status === 0 ? runBrowserCheck(reportPath, ['--config', cfgPath, '--out', browserOut], drillDir) : { status: 9 };
+    const br = rb.status === 0 ? (await runBrowserCheck(reportPath, ['--config', cfgPath, '--out', browserOut], drillDir)) : { status: 9 };
 
     const drillPassed = allRendered && rb.status === 0 && cr.status === 0 && cp.status === 0 && da.status === 0
       && br.status === 0 && br.json?.status === 'PASS'
@@ -2471,8 +2515,11 @@ try {
       passed: drillPassed,
       detail: {
         elapsedMs: br.elapsedMs ?? null,
+        ...(br.diag && { diag: br.diag }),
         build: rb.status,
+        ...(diagramFailures.length && { diagramFailures }),
         checkReport: cr.status,
+        ...(cr.status !== 0 && { reportFailures: cr.json?.failures, reportStderr: cr.stderr }),
         checkPackage: cp.status,
         deliveryAudit: da.status,
         browserStatus: br.status,
@@ -2483,10 +2530,10 @@ try {
         violations: br.json?.violations ?? null,
       },
     });
-  }
+  }, { serial: true });
 
   // P26: Minimal report whose only a.cite sits inside collapsed <details.drawer> -> citeTooltipApplicable:false & PASS/0
-  {
+  cases.add("P26", async (results, workRoot) => {
     caseCounter += 1;
     const cDir = resolve(workRoot, `case-hidden-cite-${caseCounter}`);
     const pDir = resolve(cDir, 'pkg');
@@ -2496,17 +2543,18 @@ try {
     let h = readFileSync(reportShellPath, 'utf8');
     h = h.replace('</section>', `<p>不含可见引用的导读段</p><details class="drawer"><summary>折叠引用</summary><p>详情 ${cHidden}</p></details></section>`);
     writeFileSync(rPath, h, 'utf8');
-    const br = runBrowserCheck(rPath, [], cDir);
+    const br = await runBrowserCheck(rPath, [], cDir);
     results.push({
       name: 'P26: report with citations solely inside collapsed <details.drawer> returns citeTooltipApplicable:false and PASS/0',
       kind: 'positive',
       passed: br.status === 0 && br.json?.status === 'PASS' && br.json?.applicability?.citeTooltipApplicable === false,
-      detail: { status: br.status, applicability: br.json?.applicability, violations: br.json?.violations },
+      detail: { status: br.status, applicability: br.json?.applicability, violations: br.json?.violations, ...(br.diag && { diag: br.diag }) },
     });
-  }
+  });
 
-  // N25: check-report-browser.mjs negative matrix (cloned from P25 drill)
-  function runBrowserMutationNeg(expectedCheck, expectedStatus, name, mutateFn) {
+  // N25 cases clone the finished P25 drill before writing any mutation.
+  // Alias and browser-discovery probes additionally take exclusive slots.
+  async function runBrowserMutationNeg(results, expectedCheck, expectedStatus, name, mutateFn) {
     if (!p25Drill) {
       results.push({ name, kind: 'negative', passed: false, reason: 'missing P25 baseline' });
       return;
@@ -2522,214 +2570,248 @@ try {
       results.push({ name, kind: 'negative', passed: false, reason: 'mutation-miss', detail: mut });
       return;
     }
-    const br = runBrowserCheck(rPath, mut.skipConfig ? (mut.extraArgs ?? []) : ['--config', cfgPath, ...(mut.extraArgs ?? [])], cDir);
+    const br = await runBrowserCheck(rPath, mut.skipConfig ? (mut.extraArgs ?? []) : ['--config', cfgPath, ...(mut.extraArgs ?? [])], cDir);
     const checks = new Set((br.json?.violations ?? []).map(v => v.check));
     const ok = br.status === expectedStatus && (expectedStatus === 2 ? br.json?.status === 'UNVERIFIED' : br.json?.status === 'FAIL')
       && (!expectedCheck || checks.has(expectedCheck))
       && (!mut.extraAssert || mut.extraAssert(br));
-    results.push({ name, kind: 'negative', passed: ok, expectedCheck, expectedStatus, observedStatus: br.status, observedChecks: [...checks], reason: br.json?.reason });
+    results.push({ name, kind: 'negative', passed: ok, expectedCheck, expectedStatus,
+      observedStatus: br.status, observedChecks: [...checks], reason: br.json?.reason,
+      detail: br.diag ? { detail: br.json?.detail, diag: br.diag } : br.json?.detail,
+      violations: br.json?.violations });
   }
 
-  runBrowserMutationNeg('interactive-iframe-handshake', 1, 'N25a: broken iframe rpr-diagram-ready/resize handshake fails browser check', ({ pkgDir }) => {
-    const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
-    const s = readFileSync(fPath, 'utf8');
-    const patched = s.replace("type: 'rpr-diagram-ready'", "type: 'broken-ready'").replace("type: 'rpr-diagram-resize'", "type: 'broken-resize'");
-    if (patched === s) return { hit: false };
-    writeFileSync(fPath, patched, 'utf8');
-    return { hit: true, skipConfig: true };
-  });
+  cases.add("N25a", async (results) => {
+    await runBrowserMutationNeg(results, 'interactive-iframe-handshake', 1, 'N25a: broken iframe rpr-diagram-ready/resize handshake fails browser check', ({ pkgDir }) => {
+      const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
+      const s = readFileSync(fPath, 'utf8');
+      const patched = s.replace("type: 'rpr-diagram-ready'", "type: 'broken-ready'").replace("type: 'rpr-diagram-resize'", "type: 'broken-resize'");
+      if (patched === s) return { hit: false };
+      writeFileSync(fPath, patched, 'utf8');
+      return { hit: true, skipConfig: true };
+    });
+  }, { after: ['P25'], shardCost: 100 });
 
-  runBrowserMutationNeg('preview-image-identity', 1, 'N25b: mismatched dark static preview image fails dual-chain --config check', ({ pkgDir }) => {
-    const darkPng = resolve(pkgDir, 'diagrams', 'arch-1-dark.png');
-    writeFileSync(darkPng, makeValidPng(1440, 900, [220, 38, 38]));
-    return { hit: true };
-  });
+  cases.add("N25b", async (results) => {
+    await runBrowserMutationNeg(results, 'preview-image-identity', 1, 'N25b: mismatched dark static preview image fails dual-chain --config check', ({ pkgDir }) => {
+      const darkPng = resolve(pkgDir, 'diagrams', 'arch-1-dark.png');
+      writeFileSync(darkPng, makeValidPng(1440, 900, [220, 38, 38]));
+      return { hit: true };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg('external-network-attempt', 1, 'N25c: isolated Worker subtarget startup http:// & ws:// attempts caught by autoAttach hooks', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const workerSnippet = `<script>const wBlob = new Blob(["try{fetch('http://127.0.0.1:9/sub');}catch{}try{new WebSocket('ws://127.0.0.1:9/ws');}catch{}"], {type:'application/javascript'}); new Worker(URL.createObjectURL(wBlob));</script></body>`;
-    const patched = s.replace('</body>', workerSnippet);
-    if (patched === s) return { hit: false };
-    writeFileSync(rPath, patched, 'utf8');
-    return {
+  cases.add("N25c", async (results) => {
+    await runBrowserMutationNeg(results, 'external-network-attempt', 1, 'N25c: isolated Worker subtarget startup http:// & ws:// attempts caught by autoAttach hooks', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const workerSnippet = `<script>const wBlob = new Blob(["try{fetch('http://127.0.0.1:9/sub');}catch{}try{new WebSocket('ws://127.0.0.1:9/ws');}catch{}"], {type:'application/javascript'}); new Worker(URL.createObjectURL(wBlob));</script></body>`;
+      const patched = s.replace('</body>', workerSnippet);
+      if (patched === s) return { hit: false };
+      writeFileSync(rPath, patched, 'utf8');
+      return {
+        hit: true,
+        skipConfig: true,
+        extraAssert: (br) => {
+          const vs = (br.json?.violations ?? []).filter(v => v.check === 'external-network-attempt');
+          const hasHttp = vs.some(v => v.detail.includes('http://127.0.0.1:9/sub') && v.targetType === 'worker');
+          const hasWs = vs.some(v => v.detail.includes('ws://127.0.0.1:9/ws') && v.targetType === 'worker');
+          const hasWorkerTarget = (br.json?.observedTargets ?? []).some(t => t.targetType === 'worker');
+          return hasHttp && hasWs && hasWorkerTarget;
+        },
+      };
+    });
+  }, { after: ['P25'] });
+
+  cases.add("N25d", async (results) => {
+    await runBrowserMutationNeg(results, 'report-horizontal-overflow', 1, 'N25d: 390px horizontal overflow fails browser check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace('</section>', '<div style="width:900px;height:20px;">overflow</div></section>');
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
+
+  cases.add("N25e", async (results) => {
+    await runBrowserMutationNeg(results, 'interactive-iframe-height-mismatch', 1, 'N25e: short diagram stuck at 2400px iframe height fails natural height upper bound', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace('const clamped = Math.max(260, Math.min(2400, Math.ceil(msg.height)));', 'const clamped = 2400;');
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'], shardCost: 130 });
+
+  cases.add("N25f", async (results) => {
+    await runBrowserMutationNeg(results, 'theme-sync-mismatch', 1, 'N25f: breaking parent-to-iframe rpr-theme-change sync fails browser check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace("type: 'rpr-theme-change'", "type: 'rpr-theme-noop'");
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
+
+  cases.add("N25g", async (results) => {
+    await runBrowserMutationNeg(results, 'cite-tooltip-hover-bridge', 1, 'N25g: visible a.cite tooltip hover bridge failure fails browser check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace(
+        /tooltip\.addEventListener\('pointerenter',\s*\(\)\s*=>\s*\{[\s\S]*?\}\);/,
+        "tooltip.addEventListener('pointerenter', () => {});",
+      );
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
+
+  cases.add("N25h", async (results) => {
+    await runBrowserMutationNeg(results, 'interactive-iframe-missing', 1, 'N25h: removing active iframe declared in check.json fails browser check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const targetRe = /<figure class="interactive-diagram-figure" data-diagram-id="d-lifecycle">[\s\S]*?<\/figure>/;
+      const patched = s.replace(targetRe, '');
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s };
+    });
+  }, { after: ['P25'] });
+
+  cases.add("N25i-1", async (results, workRoot) => {
+    await runBrowserMutationNeg(results, null, 2, 'N25i-1: nonexistent --browser returns UNVERIFIED (exit 2)', () => ({
       hit: true,
       skipConfig: true,
-      extraAssert: (br) => {
-        const vs = (br.json?.violations ?? []).filter(v => v.check === 'external-network-attempt');
-        const hasHttp = vs.some(v => v.detail.includes('http://127.0.0.1:9/sub') && v.targetType === 'worker');
-        const hasWs = vs.some(v => v.detail.includes('ws://127.0.0.1:9/ws') && v.targetType === 'worker');
-        const hasWorkerTarget = (br.json?.observedTargets ?? []).some(t => t.targetType === 'worker');
-        return hasHttp && hasWs && hasWorkerTarget;
-      },
-    };
-  });
+      extraArgs: ['--browser', resolve(workRoot, 'no-such-chrome.exe')],
+    }));
+  }, { serial: true, after: ['P25'] });
 
-  runBrowserMutationNeg('report-horizontal-overflow', 1, 'N25d: 390px horizontal overflow fails browser check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace('</section>', '<div style="width:900px;height:20px;">overflow</div></section>');
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25i-2", async (results) => {
+    await runBrowserMutationNeg(results, null, 2, 'N25i-2: --out aliasing report HTML returns UNVERIFIED (exit 2)', ({ rPath }) => ({
+      hit: true,
+      extraArgs: ['--out', rPath],
+    }));
+  }, { serial: true, after: ['P25'] });
 
-  runBrowserMutationNeg('interactive-iframe-height-mismatch', 1, 'N25e: short diagram stuck at 2400px iframe height fails natural height upper bound', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace('const clamped = Math.max(260, Math.min(2400, Math.ceil(msg.height)));', 'const clamped = 2400;');
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25i-3", async (results) => {
+    await runBrowserMutationNeg(results, null, 2, 'N25i-3: --out aliasing declared interactive diagram returns UNVERIFIED (exit 2)', ({ pkgDir }) => ({
+      hit: true,
+      extraArgs: ['--out', resolve(pkgDir, 'diagrams', 'd-sequence.html')],
+    }));
+  }, { serial: true, after: ['P25'] });
 
-  runBrowserMutationNeg('theme-sync-mismatch', 1, 'N25f: breaking parent-to-iframe rpr-theme-change sync fails browser check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace("type: 'rpr-theme-change'", "type: 'rpr-theme-noop'");
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25j", async (results) => {
+    await runBrowserMutationNeg(results, 'preview-image-identity', 1, 'N25j: swapping data-light and data-dark preview paths fails theme-bound check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace(
+        'src="diagrams/arch-1-light.png" data-light="diagrams/arch-1-light.png" data-dark="diagrams/arch-1-dark.png"',
+        'src="diagrams/arch-1-dark.png" data-light="diagrams/arch-1-dark.png" data-dark="diagrams/arch-1-light.png"',
+      );
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg('cite-tooltip-hover-bridge', 1, 'N25g: visible a.cite tooltip hover bridge failure fails browser check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace(
-      /tooltip\.addEventListener\('pointerenter',\s*\(\)\s*=>\s*\{[\s\S]*?\}\);/,
-      "tooltip.addEventListener('pointerenter', () => {});",
-    );
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25l", async (results) => {
+    await runBrowserMutationNeg(results, 'drawers-toggle-failed', 1, 'N25l: disconnected #toggle-drawers button fails drawer expansion verification', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace(
+        "drawersBtn.addEventListener('click', () => {",
+        "if (false) drawersBtn.addEventListener('click', () => {",
+      );
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg('interactive-iframe-missing', 1, 'N25h: removing active iframe declared in check.json fails browser check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const targetRe = /<figure class="interactive-diagram-figure" data-diagram-id="d-lifecycle">[\s\S]*?<\/figure>/;
-    const patched = s.replace(targetRe, '');
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s };
-  });
+  cases.add("N25m", async (results) => {
+    await runBrowserMutationNeg(results, 'cite-tooltip-keyboard', 1, 'N25m: removed window scroll reposition listener fails cite tooltip scroll check', ({ rPath }) => {
+      const s = readFileSync(rPath, 'utf8');
+      const patched = s.replace(
+        "window.addEventListener('scroll', () => { if (activeCite && !tooltip.hidden) positionTooltip(activeCite); }, { passive: true });",
+        "/* scroll reposition disabled */",
+      );
+      writeFileSync(rPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg(null, 2, 'N25i-1: nonexistent --browser returns UNVERIFIED (exit 2)', () => ({
-    hit: true,
-    skipConfig: true,
-    extraArgs: ['--browser', resolve(workRoot, 'no-such-chrome.exe')],
-  }));
+  cases.add("N25n", async (results) => {
+    await runBrowserMutationNeg(results, 'standalone-nojs-views', 1, 'N25n: hiding .nojs-view-title and SVG content inside .view-panel fails standalone No-JS check', ({ pkgDir }) => {
+      const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
+      const s = readFileSync(fPath, 'utf8');
+      const patched = s.replace('</style>', '.view-panel .nojs-view-title, .view-panel svg { display: none !important; }\n.view-panel { min-height: 40px; }\n</style>');
+      writeFileSync(fPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg(null, 2, 'N25i-2: --out aliasing report HTML returns UNVERIFIED (exit 2)', ({ rPath }) => ({
-    hit: true,
-    extraArgs: ['--out', rPath],
-  }));
-
-  runBrowserMutationNeg(null, 2, 'N25i-3: --out aliasing declared interactive diagram returns UNVERIFIED (exit 2)', ({ pkgDir }) => ({
-    hit: true,
-    extraArgs: ['--out', resolve(pkgDir, 'diagrams', 'd-sequence.html')],
-  }));
-
-  runBrowserMutationNeg('preview-image-identity', 1, 'N25j: swapping data-light and data-dark preview paths fails theme-bound check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace(
-      'src="diagrams/arch-1-light.png" data-light="diagrams/arch-1-light.png" data-dark="diagrams/arch-1-dark.png"',
-      'src="diagrams/arch-1-dark.png" data-light="diagrams/arch-1-dark.png" data-dark="diagrams/arch-1-light.png"',
-    );
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s };
-  });
-
-  runBrowserMutationNeg('drawers-toggle-failed', 1, 'N25l: disconnected #toggle-drawers button fails drawer expansion verification', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace(
-      "drawersBtn.addEventListener('click', () => {",
-      "if (false) drawersBtn.addEventListener('click', () => {",
-    );
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
-
-  runBrowserMutationNeg('cite-tooltip-keyboard', 1, 'N25m: removed window scroll reposition listener fails cite tooltip scroll check', ({ rPath }) => {
-    const s = readFileSync(rPath, 'utf8');
-    const patched = s.replace(
-      "window.addEventListener('scroll', () => { if (activeCite && !tooltip.hidden) positionTooltip(activeCite); }, { passive: true });",
-      "/* scroll reposition disabled */",
-    );
-    writeFileSync(rPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
-
-  runBrowserMutationNeg('standalone-nojs-views', 1, 'N25n: hiding .nojs-view-title and SVG content inside .view-panel fails standalone No-JS check', ({ pkgDir }) => {
-    const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
-    const s = readFileSync(fPath, 'utf8');
-    const patched = s.replace('</style>', '.view-panel .nojs-view-title, .view-panel svg { display: none !important; }\n.view-panel { min-height: 40px; }\n</style>');
-    writeFileSync(fPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
-
-  // N25k: Early-exit --out input preservation + null config guard
-  if (p25Drill) {
-    caseCounter += 1;
-    const kDir = resolve(workRoot, `case-outguard-${caseCounter}`);
-    cpSync(p25Drill.drillDir, kDir, { recursive: true });
-    const kReport = resolve(kDir, 'pkg', 'report.html');
-    const kCfg = resolve(kDir, 'check.json');
+  // Early-exit output guards do not need the P25 browser drill or its artifacts.
+  cases.add("N25k", async (results) => {
+    const { caseDir: kDir, reportPath: kReport, cfgPath: kCfg } =
+      buildFixture({ withArchify: false, withInteractive: false });
     const repBefore = readFileSync(kReport);
     const cfgBefore = readFileSync(kCfg);
 
-    const r1 = spawnSync(process.execPath, [checkReportBrowserScript, kReport, '--live-diagram', resolve(kDir, 'missing-ld'), '--out', kReport], { cwd: kDir, encoding: 'utf8' });
-    let j1 = null; try { j1 = JSON.parse((r1.stdout || '').trim()); } catch {}
+    const r1 = await runBrowserCheck(kReport, ['--live-diagram', resolve(kDir, 'missing-ld'), '--out', kReport], kDir, null);
+    const j1 = r1.json;
     results.push({
       name: 'N25k-1: missing --live-diagram with --out aliasing report preserves report bytes and returns UNVERIFIED (exit 2)',
       kind: 'negative',
       passed: r1.status === 2 && j1?.status === 'UNVERIFIED' && j1?.reason === 'output-aliases-input' && readFileSync(kReport).equals(repBefore),
-      detail: { status: r1.status, reason: j1?.reason, bytesPreserved: readFileSync(kReport).equals(repBefore) },
+      detail: { status: r1.status, reason: j1?.reason, bytesPreserved: readFileSync(kReport).equals(repBefore), ...(r1.diag && { diag: r1.diag }) },
     });
 
-    const r2 = spawnSync(process.execPath, [checkReportBrowserScript, resolve(kDir, 'missing-report.html'), '--config', kCfg, '--live-diagram', liveDiagramCli, '--out', kCfg], { cwd: kDir, encoding: 'utf8' });
-    let j2 = null; try { j2 = JSON.parse((r2.stdout || '').trim()); } catch {}
+    const r2 = await runBrowserCheck(resolve(kDir, 'missing-report.html'), ['--config', kCfg, '--live-diagram', liveDiagramCli, '--out', kCfg], kDir, null);
+    const j2 = r2.json;
     results.push({
       name: 'N25k-2: missing report with --out aliasing --config preserves config bytes and returns UNVERIFIED (exit 2)',
       kind: 'negative',
       passed: r2.status === 2 && j2?.status === 'UNVERIFIED' && j2?.reason === 'output-aliases-input' && readFileSync(kCfg).equals(cfgBefore),
-      detail: { status: r2.status, reason: j2?.reason, bytesPreserved: readFileSync(kCfg).equals(cfgBefore) },
+      detail: { status: r2.status, reason: j2?.reason, bytesPreserved: readFileSync(kCfg).equals(cfgBefore), ...(r2.diag && { diag: r2.diag }) },
     });
 
     const nullCfg = resolve(kDir, 'null-config.json');
     writeFileSync(nullCfg, 'null', 'utf8');
-    const r3 = spawnSync(process.execPath, [checkReportBrowserScript, kReport, '--config', nullCfg, '--live-diagram', liveDiagramCli], { cwd: kDir, encoding: 'utf8' });
-    let j3 = null; try { j3 = JSON.parse((r3.stdout || '').trim()); } catch {}
+    const r3 = await runBrowserCheck(kReport, ['--config', nullCfg, '--live-diagram', liveDiagramCli], kDir, null);
+    const j3 = r3.json;
     results.push({
       name: 'N25k-3: JSON null --config returns structured UNVERIFIED (exit 2, invalid-config-json) instead of uncaught TypeError',
       kind: 'negative',
       passed: r3.status === 2 && j3?.status === 'UNVERIFIED' && j3?.reason === 'invalid-config-json',
-      detail: { status: r3.status, reason: j3?.reason, stderr: r3.stderr?.trim() },
+      detail: { status: r3.status, reason: j3?.reason, stderr: r3.stderr?.trim(), ...(r3.diag && { diag: r3.diag }) },
     });
 
     const hardlinkOut = resolve(kDir, 'report-hardlink.html');
     let linkCreated = false;
     try { linkSync(kReport, hardlinkOut); linkCreated = true; } catch {}
     if (linkCreated) {
-      const r4 = spawnSync(process.execPath, [checkReportBrowserScript, kReport, '--live-diagram', resolve(kDir, 'missing-ld'), '--out', hardlinkOut], { cwd: kDir, encoding: 'utf8' });
-      let j4 = null; try { j4 = JSON.parse((r4.stdout || '').trim()); } catch {}
+      const r4 = await runBrowserCheck(kReport, ['--live-diagram', resolve(kDir, 'missing-ld'), '--out', hardlinkOut], kDir, null);
+      const j4 = r4.json;
       results.push({
         name: 'N25k-4: missing --live-diagram with --out hardlink aliasing report preserves report bytes and returns UNVERIFIED (exit 2)',
         kind: 'negative',
         passed: r4.status === 2 && j4?.status === 'UNVERIFIED' && j4?.reason === 'output-aliases-input' && readFileSync(kReport).equals(repBefore),
-        detail: { status: r4.status, reason: j4?.reason, bytesPreserved: readFileSync(kReport).equals(repBefore) },
+        detail: { status: r4.status, reason: j4?.reason, bytesPreserved: readFileSync(kReport).equals(repBefore), ...(r4.diag && { diag: r4.diag }) },
       });
     }
-  }
+  }, { serial: true });
 
-  runBrowserMutationNeg('standalone-nojs-views', 1, 'N25o-1: removing all .nojs-view-title headings in multi-view tabs fails standalone No-JS check', ({ pkgDir }) => {
-    const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
-    const s = readFileSync(fPath, 'utf8');
-    const patched = s.replace(/<h2 class="nojs-view-title">[\s\S]*?<\/h2>/g, '');
-    writeFileSync(fPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25o-1", async (results) => {
+    await runBrowserMutationNeg(results, 'standalone-nojs-views', 1, 'N25o-1: removing all .nojs-view-title headings in multi-view tabs fails standalone No-JS check', ({ pkgDir }) => {
+      const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
+      const s = readFileSync(fPath, 'utf8');
+      const patched = s.replace(/<h2 class="nojs-view-title">[\s\S]*?<\/h2>/g, '');
+      writeFileSync(fPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
 
-  runBrowserMutationNeg('standalone-nojs-index', 1, 'N25o-2: hiding all #diagram-source-index <article> entries fails standalone No-JS index check', ({ pkgDir }) => {
-    const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
-    const s = readFileSync(fPath, 'utf8');
-    const patched = s.replace('</style>', '#diagram-source-index article { display: none !important; }\n</style>');
-    writeFileSync(fPath, patched, 'utf8');
-    return { hit: patched !== s, skipConfig: true };
-  });
+  cases.add("N25o-2", async (results) => {
+    await runBrowserMutationNeg(results, 'standalone-nojs-index', 1, 'N25o-2: hiding all #diagram-source-index <article> entries fails standalone No-JS index check', ({ pkgDir }) => {
+      const fPath = resolve(pkgDir, 'diagrams', 'd-sequence.html');
+      const s = readFileSync(fPath, 'utf8');
+      const patched = s.replace('</style>', '#diagram-source-index article { display: none !important; }\n</style>');
+      writeFileSync(fPath, patched, 'utf8');
+      return { hit: patched !== s, skipConfig: true };
+    });
+  }, { after: ['P25'] });
 
   // P27: responsive layoutMode sequence passes dual-viewport standalone No-JS checks in check-report-browser.mjs
   // + N25p: responsive layoutMode stuck showing compact on both 1440px and 390px fails breakpoint check
-  {
+  cases.add("P27", async (results, workRoot) => {
     caseCounter += 1;
     const rpDir = resolve(workRoot, `case-resp-${caseCounter}`);
     const rPkgDir = resolve(rpDir, 'pkg');
@@ -2756,18 +2838,18 @@ try {
       ],
     };
     const seqHtml = resolve(rDiagDir, 'd-seq-resp.html');
-    const rr = renderViaLiveDiagram('sequence', respSpec, seqHtml, rpDir);
-    const rc = rr.status === 0 ? runLiveDiagramCli(['check', 'sequence', seqHtml], rpDir) : { status: 9 };
+    const rr = await renderViaLiveDiagram('sequence', respSpec, seqHtml, rpDir);
+    const rc = rr.status === 0 ? (await runLiveDiagramCli(['check', 'sequence', seqHtml], rpDir)) : { status: 9 };
     const rRep = resolve(rPkgDir, 'report.html');
     let rh = readFileSync(reportShellPath, 'utf8');
     rh = rh.replace('</section>', `<figure class="interactive-diagram-figure" data-diagram-id="d-seq-resp"><iframe src="diagrams/d-seq-resp.html" data-diagram-id="d-seq-resp" title="responsive sequence" height="420"></iframe><figcaption class="diagram-bar"><span>responsive sequence</span><span class="diagram-actions"><a href="diagrams/d-seq-resp.html">独立打开</a></span></figcaption></figure></section>`);
     writeFileSync(rRep, rh, 'utf8');
-    const br = (rr.status === 0 && rc.status === 0) ? runBrowserCheck(rRep, [], rpDir) : { status: 9 };
+    const br = (rr.status === 0 && rc.status === 0) ? (await runBrowserCheck(rRep, [], rpDir)) : { status: 9 };
     results.push({
       name: 'P27: responsive live-diagram sequence passes dual-viewport (1440x900 + 390x844) standalone No-JS checks in check-report-browser.mjs',
       kind: 'positive',
       passed: rr.status === 0 && rc.status === 0 && br.status === 0 && br.json?.status === 'PASS',
-      detail: { render: rr.status, liveCheck: rc.status, browserStatus: br.status, violations: br.json?.violations ?? null },
+      detail: { render: rr.status, liveCheck: rc.status, browserStatus: br.status, violations: br.json?.violations ?? null, ...(br.diag && { diag: br.diag }) },
     });
 
     if (rr.status === 0) {
@@ -2776,19 +2858,19 @@ try {
         'html:not([data-js="1"]) .diagram-shell[data-layout-mode="responsive"] .view-panel[data-layout-min-width="0"] { display: block !important; }\nhtml:not([data-js="1"]) .diagram-shell[data-layout-mode="responsive"] .view-panel[data-layout-min-width="720"] { display: none !important; }\n</style>',
       );
       writeFileSync(seqHtml, stuckHtml, 'utf8');
-      const brStuck = runBrowserCheck(rRep, [], rpDir);
+      const brStuck = await runBrowserCheck(rRep, [], rpDir);
       const checksStuck = new Set((brStuck.json?.violations ?? []).map(v => v.check));
       results.push({
         name: 'N25p: responsive layoutMode stuck on compact panel across 1440px and 390px fails standalone-nojs-views',
         kind: 'negative',
         passed: brStuck.status === 1 && checksStuck.has('standalone-nojs-views'),
-        detail: { status: brStuck.status, checks: [...checksStuck] },
+        detail: { status: brStuck.status, checks: [...checksStuck], ...(brStuck.diag && { diag: brStuck.diag }) },
       });
     }
-  }
+  }, { serial: true });
 
   // P28 + N25q: tall (> 2400px) interactive diagram wheel-scrollability across desktop + mobile 390x844
-  {
+  cases.add("P28", async (results, workRoot) => {
     caseCounter += 1;
     const tDir = resolve(workRoot, `case-tall-${caseCounter}`);
     const tPkgDir = resolve(tDir, 'pkg');
@@ -2818,18 +2900,18 @@ try {
       views: [{ id: 'main', tabLabel: '完整长链路', participants: tallParts, messages: tallMsgs }],
     };
     const tallHtml = resolve(tDiagDir, 'd-seq-tall.html');
-    const rr = renderViaLiveDiagram('sequence', tallSpec, tallHtml, tDir);
+    const rr = await renderViaLiveDiagram('sequence', tallSpec, tallHtml, tDir);
     const tRep = resolve(tPkgDir, 'report.html');
     let th = readFileSync(reportShellPath, 'utf8');
     th = th.replace('</section>', `<figure class="interactive-diagram-figure" data-diagram-id="d-seq-tall"><iframe src="diagrams/d-seq-tall.html" data-diagram-id="d-seq-tall" title="tall sequence" height="420"></iframe><figcaption class="diagram-bar"><span>tall sequence</span><span class="diagram-actions"><a href="diagrams/d-seq-tall.html">独立打开</a></span></figcaption></figure></section>`);
     writeFileSync(tRep, th, 'utf8');
-    const br = rr.status === 0 ? runBrowserCheck(tRep, [], tDir) : { status: 9 };
+    const br = rr.status === 0 ? (await runBrowserCheck(tRep, [], tDir)) : { status: 9 };
     const tallPassed = rr.status === 0 && br.status === 0 && br.json?.status === 'PASS';
     results.push({
       name: 'P28: tall (>2400px) interactive sequence passes real CDP wheel scrollability on both desktop and 390px mobile',
       kind: 'positive',
       passed: tallPassed,
-      detail: { render: rr.status, browserStatus: br.status, violations: br.json?.violations ?? null },
+      detail: { render: rr.status, browserStatus: br.status, violations: br.json?.violations ?? null, ...(br.diag && { diag: br.diag }) },
     });
 
     if (tallPassed) {
@@ -2838,16 +2920,16 @@ try {
         '@media (max-width: 480px) { html, body { overflow-y: hidden !important; } }\n</style>',
       );
       writeFileSync(tallHtml, noWheelHtml, 'utf8');
-      const brBlocked = runBrowserCheck(tRep, [], tDir);
+      const brBlocked = await runBrowserCheck(tRep, [], tDir);
       const tallNegHits = (brBlocked.json?.violations ?? []).filter(v => v.viewport === 'mobile-390x844' && v.check === 'interactive-iframe-tall-scroll');
       results.push({
         name: 'N25q: tall (>2400px) diagram with overflow-y:hidden at 390px fails interactive-iframe-tall-scroll on mobile-390x844',
         kind: 'negative',
         passed: brBlocked.status === 1 && tallNegHits.length > 0,
-        detail: { status: brBlocked.status, mobileTallHits: tallNegHits.length, checks: (brBlocked.json?.violations ?? []).map(v => `${v.viewport}:${v.check}`) },
+        detail: { status: brBlocked.status, mobileTallHits: tallNegHits.length, checks: (brBlocked.json?.violations ?? []).map(v => `${v.viewport}:${v.check}`), ...(brBlocked.diag && { diag: brBlocked.diag }) },
       });
     }
-  }
+  });
 
   // v10.6 (iteration-18): real scenario producer, strict report consumer, and offline browser.
   function makeScenarioSpec(citationMode = 'v3-strict') {
@@ -2957,21 +3039,21 @@ try {
     workspaceMaterials: [],
     includeExpectedIdentity: true,
   };
-  function buildScenarioConfig(input, output, cwd) {
-    return spawnSync(process.execPath, [buildCfgScript, input, output, '--skill-root', skillRoot], { cwd, encoding: 'utf8' });
+  async function buildScenarioConfig(input, output, cwd) {
+    return await runProcessAsync(process.execPath, [buildCfgScript, input, output, '--skill-root', skillRoot], { cwd, encoding: 'utf8' });
   }
 
   let scenarioBaseline = null;
-  {
+  cases.add("scenario-static-baseline", async (results) => {
     const { caseDir, interactivePath } = scenarioFixture;
     const spec = makeScenarioSpec();
-    const render = renderViaLiveDiagram('scenario', spec, interactivePath, caseDir);
-    const liveCheck = render.status === 0 ? runLiveDiagramCli(['check', 'scenario', interactivePath], caseDir) : null;
+    const render = await renderViaLiveDiagram('scenario', spec, interactivePath, caseDir);
+    const liveCheck = render.status === 0 ? (await runLiveDiagramCli(['check', 'scenario', interactivePath], caseDir)) : null;
     writeFileSync(scenarioBuildIn, JSON.stringify(scenarioManifest), 'utf8');
-    const build = buildScenarioConfig(scenarioBuildIn, scenarioBuiltCfg, caseDir);
+    const build = await buildScenarioConfig(scenarioBuildIn, scenarioBuiltCfg, caseDir);
     const cfg = build.status === 0 ? JSON.parse(readFileSync(scenarioBuiltCfg, 'utf8')) : null;
-    const cr = cfg ? runScript(checkReportScript, scenarioBuiltCfg, caseDir, ['--check-active-ids']) : null;
-    const cp = cfg ? runScript(checkPackageScript, scenarioBuiltCfg, caseDir) : null;
+    const cr = cfg ? (await runScriptAsync(checkReportScript, scenarioBuiltCfg, caseDir, ['--check-active-ids'])) : null;
+    const cp = cfg ? (await runScriptAsync(checkPackageScript, scenarioBuiltCfg, caseDir)) : null;
     let coverage = null;
     if (render.status === 0) {
       const html = readFileSync(interactivePath, 'utf8');
@@ -3008,25 +3090,36 @@ try {
         checkReport: cr?.status, reportFailures: cr?.json?.failures, checkPackage: cp?.status, packageFailures: cp?.json?.failures,
       },
     });
+  }, { serial: true });
+
+  function cloneScenarioFixture() {
+    // Preserve the relative paths from the cloned package to the suite archive.
+    const caseDir = mkdtempSync(join(dirname(scenarioFixture.caseDir), 'scenario-mutation-'));
+    cpSync(scenarioFixture.caseDir, caseDir, { recursive: true });
+    return {
+      caseDir,
+      interactivePath: resolve(caseDir, relative(scenarioFixture.caseDir, scenarioFixture.interactivePath)),
+      configPath: resolve(caseDir, basename(scenarioBuiltCfg)),
+    };
   }
 
-  function scenarioStaticNeg(label, category, mutate, code = 1) {
+  async function scenarioStaticNeg(results, label, category, mutate, code = 1) {
     const name = `N26: scenario ${label}`;
-    const { caseDir, interactivePath } = scenarioFixture;
     if (!scenarioBaseline) {
       results.push({ name, kind: 'negative', passed: false, reason: 'missing scenario baseline' });
       return;
     }
     const { html, cfg: original } = scenarioBaseline;
     const cfg = structuredClone(original);
+    const { caseDir, interactivePath, configPath } = cloneScenarioFixture();
     try {
-      const patched = mutate(html, cfg) ?? html;
+      const patched = (await mutate(html, cfg)) ?? html;
       scenarioRequire(patched !== html || JSON.stringify(cfg) !== JSON.stringify(original), 'mutation made no change');
       writeFileSync(interactivePath, patched, 'utf8');
       cfg.interactiveDiagrams[0].sha256 = sha256File(interactivePath);
       cfg.expectedIdentity.interactiveDiagrams[0].html = cfg.interactiveDiagrams[0].sha256;
-      writeFileSync(scenarioBuiltCfg, JSON.stringify(cfg), 'utf8');
-      const run = runScript(checkReportScript, scenarioBuiltCfg, caseDir, ['--check-active-ids']);
+      writeFileSync(configPath, JSON.stringify(cfg), 'utf8');
+      const run = await runScriptAsync(checkReportScript, configPath, caseDir, ['--check-active-ids']);
       const observed = [...new Set((run.json?.failures ?? []).map(f => f.category))];
       results.push({
         name, kind: 'negative',
@@ -3035,9 +3128,6 @@ try {
       });
     } catch (error) {
       results.push({ name, kind: 'negative', passed: false, reason: error.message });
-    } finally {
-      writeFileSync(interactivePath, html, 'utf8');
-      writeFileSync(scenarioBuiltCfg, JSON.stringify(original), 'utf8');
     }
   }
 
@@ -3047,223 +3137,222 @@ try {
   const scRuntime = 'interactive-diagram-scenario-runtime';
   const scScript = 'interactive-diagram-script-source-url';
 
-  scenarioStaticNeg('optional renderer output with full valid citations', scCanvas, () => {
-    const { caseDir, interactivePath } = scenarioFixture;
-    const rr = renderViaLiveDiagram('scenario', makeScenarioSpec('optional'), interactivePath, caseDir);
-    scenarioRequire(rr.status === 0, `optional render failed: ${rr.stderr}`);
-    const html = readFileSync(interactivePath, 'utf8');
-    const { tags, anchors, failures } = inspectCitations(html, scenarioManifest.sources, dirname(interactivePath), caseDir);
-    scenarioRequire(tags.some(t => t.diagramKindAttr === 'interactive-scenario' && t.attrs['data-citation-mode'] === 'optional')
-      && failures.length === 0 && tags.filter(t => t.isSourceArticle).every(t =>
-        anchors.some(a => a.articleItemId === t.articleItemId && a.attrs.class === 'cite')), 'optional fixture did not retain valid citations on every owner');
-    return html;
-  });
-  scenarioStaticNeg('unknown declared kind', 'schema-input', (_, cfg) => {
-    cfg.interactiveDiagrams[0].kind = 'scenraio';
-  }, 2);
-  scenarioStaticNeg('missing declared kind', scCanvas, (_, cfg) => { delete cfg.interactiveDiagrams[0].kind; });
-  for (const kind of ['flow', 'class', 'lifecycle', 'sequence']) {
-    scenarioStaticNeg(`cross-type declaration ${kind}`, scCanvas, (_, cfg) => {
-      cfg.interactiveDiagrams[0].kind = kind;
-    });
-  }
-  scenarioStaticNeg('expectedIdentity kind tampering', 'incremental-identity', (_, cfg) => {
-    cfg.expectedIdentity.interactiveDiagrams[0].kind = 'sequence';
-  });
-  {
-    const name = 'N26: scenario build-check-config rejects misspelled manifest kind';
-    const input = resolve(scenarioFixture.caseDir, 'scenario-invalid-build.json');
-    const output = resolve(scenarioFixture.caseDir, 'scenario-invalid-out.json');
-    const manifest = structuredClone(scenarioManifest);
-    manifest.interactiveDiagrams[0].kind = 'scenraio';
-    writeFileSync(input, JSON.stringify(manifest), 'utf8');
-    scenarioRequire(JSON.parse(readFileSync(input, 'utf8')).interactiveDiagrams[0].kind === 'scenraio', 'manifest kind mutation missed');
-    const r = buildScenarioConfig(input, output, scenarioFixture.caseDir);
-    results.push({
-      name, kind: 'negative',
-      passed: r.status === 2 && /interactiveDiagrams\[0\]\.kind must be .*"scenario"/.test(r.stderr) && !existsSync(output),
-      detail: { status: r.status, stderr: r.stderr.trim() },
-    });
-  }
-
-  for (const [label, category, from, to] of [
-    ['missing stage kind', scCanvas, 'data-diagram-kind="interactive-scenario"', 'data-removed-kind="interactive-scenario"'],
-    ['padded stage kind', scCanvas, 'data-diagram-kind="interactive-scenario"', 'data-diagram-kind=" interactive-scenario "'],
-    ['duplicate stage', scCanvas, '<section class="stage-panel" id="stage-panel">', '<section class="stage-panel" id="stage-panel" data-diagram-kind="interactive-scenario">'],
-    ['mismatched diagram id', scCanvas, 'data-diagram-id="core-flow" data-diagram-kind=', 'data-diagram-id="other-id" data-diagram-kind='],
-    ['mismatched geometry contract', scCanvas, 'data-geometry-contract="1"', 'data-geometry-contract="0"'],
-    ['missing architecture SVG', scCanvas, '<svg class="arch-svg"', '<svg class="removed-arch-svg"'],
-    ['missing exact index', scOwner, '<details id="diagram-source-index" open>', '<details id="alt-index" open>'],
-    ['duplicate exact index', scOwner, '</body>', '<details id="diagram-source-index"></details></body>'],
-    ['same-type node-head owner swap', scOwner, 'class="node-head-trigger" data-owner-id="node:parent"', 'class="node-head-trigger" data-owner-id="node:worker"'],
-    ['wrong active mechanism type', scOwner, 'id="active-mech-btn" data-popover-ref="mech:shared"', 'id="active-mech-btn" data-popover-ref="node:parent"'],
-    ['wrong message capsule owner type', scOwner, 'class="msg-capsule" data-edge-id="ack" data-owner-id="edge:ack"', 'class="msg-capsule" data-edge-id="ack" data-owner-id="node:parent"'],
-  ]) {
-    scenarioStaticNeg(label, category, html => scenarioReplace(html, from, to));
-  }
-  scenarioStaticNeg('wrong slot mechanism type', scOwner, html => scenarioReplace(html,
-    /(<g class="slot-item[^"]*" data-slot-id="cancel"[^>]*data-owner-id=")mech:cancel-request"/, (_, prefix) => `${prefix}node:parent"`));
-
-  scenarioStaticNeg('orphan node article owner', scOwner, html => scenarioArticle(html, 'node:parent', article =>
-    scenarioReplace(article, 'data-item-id="node:parent"', 'data-item-id="node:unmounted"')));
-  scenarioStaticNeg('orphan edge article owner', scOwner, html => scenarioArticle(html, 'edge:ack', article =>
-    scenarioReplace(article, 'data-item-id="edge:ack"', 'data-item-id="edge:unmounted"')));
-  scenarioStaticNeg('duplicate owner', scOwner, html => scenarioArticle(html, 'node:worker', article =>
-    scenarioReplace(article, 'data-item-id="node:worker"', 'data-item-id="node:parent"')));
-  scenarioStaticNeg('duplicate article fragment id', scOwner, html => scenarioArticle(html, 'node:worker', article =>
-    scenarioReplace(article, 'id="idx-node_worker"', 'id="idx-node_parent"')));
-  scenarioStaticNeg('unverified owner without citation', scOwner, html => scenarioArticle(html, 'mech:index-only', article =>
-    scenarioReplace(
-      scenarioReplace(article, '<article class="idx-item"', '<article data-certainty="unverified" class="idx-item"'),
-      /<a [^>]* class="cite">[\s\S]*?<\/a>/, '',
-    )));
-  scenarioStaticNeg('index owner kind/prefix mismatch', scOwner, html => scenarioArticle(html, 'edge:ack', article =>
-    scenarioReplace(article, 'data-owner-kind="edge"', 'data-owner-kind="mechanism"')));
-  scenarioStaticNeg('stray item-id', scCanvas, html => scenarioReplace(html, '<div class="step-strip">', '<div class="step-strip" data-item-id="node:parent">'));
-  scenarioStaticNeg('article ref-link', 'interactive-diagram-cite-class', html => scenarioArticle(html, 'mech:index-only', article =>
-    scenarioReplace(article, '</article>', '<a class="ref-link" href="#idx-node_parent">see parent</a></article>')));
-  scenarioStaticNeg('article plain anchor', 'interactive-diagram-cite-class', html => scenarioArticle(html, 'mech:index-only', article =>
-    scenarioReplace(article, '</article>', '<a href="#idx-node_parent">see parent</a></article>')));
-  scenarioStaticNeg('non-reader anchor outside articles within index', scOwner, html =>
-    scenarioReplace(html, '<ol class="reader-steps">', '<a href="#idx-node_parent">see parent</a><ol class="reader-steps">'));
-
-  const archiveHref = citation(archSource, 'pkg/worker.js', 1, 2, dirname(scenarioFixture.interactivePath)).attrs.href;
-  const gitHref = citation(gitSource, 'src/app.ts', 1, 3, dirname(scenarioFixture.interactivePath)).attrs.href;
-  scenarioStaticNeg('archive citation digest mismatch', 'citation-binding', html => scenarioArticle(html, 'edge:ack', article =>
-    scenarioReplace(article, `data-digest="${archSource.sha256}"`, `data-digest="${'0'.repeat(64)}"`)));
-  scenarioStaticNeg('archive file digest mismatch', 'archive-identity', (_, cfg) => {
-    cfg.sources.find(s => s.id === 'arch').sha256 = '0'.repeat(64);
-  });
-  scenarioStaticNeg('archive range exceeds source', 'source-range', html => scenarioArticle(html, 'edge:ack', article => {
-    const outOfRange = citation(archSource, 'pkg/worker.js', 1, 8, dirname(scenarioFixture.interactivePath));
-    return scenarioReplace(article, /<a [^>]* class="cite">[\s\S]*?<\/a>/, outOfRange.html);
-  }));
-
-  const inReaderCard = (html, stepId, update) => scenarioReplace(html,
-    new RegExp(`<li class="reader-step" data-reader-step-id="${stepId}">[\\s\\S]*?(?=\\n  <(?:ul class="reader-hops"|p class="reader-empty"))`), update);
-  for (const [label, dest] of [
-    ['node target', '#idx-node_parent'], ['edge target', '#idx-edge_ack'],
-    ['missing target', '#idx-mech_missing'], ['outgoing URL', 'https://example.com/docs'],
-    ['same-type wrong step mechanism', '#idx-mech_cancel-ack'],
-  ]) {
-    scenarioStaticNeg(`reader link ${label}`, scReader, html => inReaderCard(html, 'request', card =>
-      scenarioReplace(card, 'href="#idx-mech_cancel-request"', `href="${dest}"`)));
-  }
-  scenarioStaticNeg('reader adds another step’s valid mechanism', scReader, html => inReaderCard(html, 'request', card =>
-    scenarioReplace(card, /(<p class="reader-mechs">[^\n]+)<\/p>/, (_, head) =>
-      `${head} · <a class="reader-mech-link" href="#idx-mech_cancel-ack">确认退出</a></p>`)));
-  scenarioStaticNeg('reader link moved outside the index', scReader, html => {
-    const target = /<a class="reader-mech-link" href="#idx-mech_cancel-ack">[^<]+<\/a>/;
-    const link = html.match(target)?.[0];
-    scenarioRequire(Boolean(link), 'acknowledgement reader link missing');
-    return scenarioReplace(scenarioReplace(html, target, ''), '</body>', `${link}</body>`);
-  });
-  scenarioStaticNeg('reader link follows an implicit list-item close', scReader, html => inReaderCard(html, 'idle', card =>
-    scenarioReplace(card, '<p class="reader-mechs">', '<li class="not-a-reader-step"><p class="reader-mechs">')));
-  scenarioStaticNeg('reader link carries citation markers', scReader, html => inReaderCard(html, 'request', card =>
-    scenarioReplace(card, '<a class="reader-mech-link" href="#idx-mech_cancel-request">', '<a class="reader-mech-link" data-source-id="demo" href="#idx-mech_cancel-request">')));
-  scenarioStaticNeg('ordinary external navigation outside index', scOwner, html =>
-    scenarioReplace(html, '</body>', '<a href="https://example.com/docs">external navigation</a></body>'));
-  scenarioStaticNeg('schemeless-slash https: external navigation outside index', scOwner, html =>
-    scenarioReplace(html, '</body>', '<a href="https:example.com/docs">external navigation</a></body>'));
-
-  for (const [label, mutate] of [
-    ['broken mechanism reference', m => { m.steps[1].mechanismIds[0] = 'missing'; }],
-    ['broken hop edge reference', m => { m.steps[1].hops[0].edgeId = 'missing'; }],
-    ['hop mechanism exists but belongs to a different step', m => { m.steps[1].hops[0].mechanismId = 'cancel-ack'; }],
-    ['hop ignores edge-owned citation', m => { m.steps[3].hops[0].ownerId = 'mech:cancel-ack'; }],
-    ['borrowed edge cites a different mechanism', m => { m.steps[1].hops[0].ownerId = 'mech:cancel-request'; }],
-  ]) {
-    scenarioStaticNeg(`runtime ${label}`, scRuntime, html => scenarioJson(html, 'scenario-runtime', mutate));
-  }
-  scenarioStaticNeg('runtime script missing', scRuntime, html =>
-    scenarioReplace(html, /<script id="scenario-runtime" type="application\/json">[\s\S]*?<\/script>/, ''));
-
-  scenarioStaticNeg('meta takes another owner’s verified href', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-    scenarioRequire(!meta.expectedLinksByOwner['node:parent'].some(link => link.href === archiveHref), 'cross-owner href already belongs to parent');
-    meta.expectedLinksByOwner['node:parent'][0].href = archiveHref;
-  }));
-  scenarioStaticNeg('meta duplicates expected owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-    meta.expectedOwnerIds[1] = meta.expectedOwnerIds[0];
-  }));
-  scenarioStaticNeg('meta drops an expected link map owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-    delete meta.expectedLinksByOwner['edge:ack'];
-  }));
-  scenarioStaticNeg('meta empty list for a valid owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-    meta.expectedLinksByOwner['edge:ack'] = [];
-  }));
-  scenarioStaticNeg('meta citation must have cite kind', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-    meta.expectedLinksByOwner['edge:ack'][0].kind = 'ref';
-  }));
-  scenarioStaticNeg('meta duplicate script ID', scScript, html =>
-    scenarioReplace(html, '</body>', '<script id="scenario-meta" type="application/json">{}</script></body>'));
-  scenarioStaticNeg('meta executable same-name script', scScript, html =>
-    scenarioReplace(html, '<script id="scenario-meta" type="application/json">', '<script id="scenario-meta">'));
-  scenarioStaticNeg('meta duplicate JSON key conceals archive source URL', scScript, html =>
-    scenarioReplace(html, /(<script id="scenario-meta" type="application\/json">\s*\{)/, (_, open) =>
-      `${open}"note":${JSON.stringify(archiveHref)},"note":"ordinary text",`));
-  scenarioStaticNeg('unclosed meta at EOF with duplicate JSON key conceals Git source URL', scScript, html => {
-    const metaRe = /<script id="scenario-meta" type="application\/json">([\s\S]*?)<\/script>/;
-    const match = html.match(metaRe);
-    scenarioRequire(Boolean(match), 'scenario-meta script missing');
-    const patchedBody = scenarioReplace(match[1], /^\s*\{/,
-      `{"evil":${JSON.stringify(gitHref)},"evil":"ok",`);
-    return `${scenarioReplace(html, metaRe, '')}\n<script id="scenario-meta" type="application/json">${patchedBody}`;
-  });
-  scenarioStaticNeg('meta bad JSON', scScript, html =>
-    scenarioReplace(html, /(<script id="scenario-meta" type="application\/json">)[\s\S]*?(<\/script>)/, (_, open, close) => `${open}{bad${close}`));
-  for (const [sourceName, href, owner] of [['Git', gitHref, 'node:parent'], ['archive', archiveHref, 'edge:ack']]) {
-    scenarioStaticNeg(`meta link label hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-      scenarioRequire(meta.expectedLinksByOwner[owner][0].href === href, 'expected a verified link with exactly the same href');
-      meta.expectedLinksByOwner[owner][0].label = href;
-    }));
-    scenarioStaticNeg(`meta other field hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-meta', meta => {
-      meta.expectedLinksByOwner[owner][0].extra = href;
-    }));
-    scenarioStaticNeg(`runtime field hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-runtime', runtime => {
-      runtime.steps[0].caption = href;
-    }));
-    scenarioStaticNeg(`executable script hides a ${sourceName} source URL`, scScript, html =>
-      scenarioReplace(html, '</body>', `<script>void ${JSON.stringify(href)};</script></body>`));
-  }
-
-  {
-    const name = 'P29b: scenario natural-language token with #L1 (no path separator or extension) does not false-positive';
-    if (!scenarioBaseline) {
-      results.push({ name, kind: 'positive', passed: false, reason: 'missing P29 baseline' });
-    } else {
+  cases.add("scenario-static-negatives", async (results) => {
+    await scenarioStaticNeg(results, 'optional renderer output with full valid citations', scCanvas, async () => {
       const { caseDir, interactivePath } = scenarioFixture;
-      const { html: origHtml, cfg: origCfg } = scenarioBaseline;
-      const cfg = structuredClone(origCfg);
-      try {
-        let html = scenarioJson(origHtml, 'scenario-meta', m => {
-          m.expectedLinksByOwner['node:parent'][0].label = '说明一 队列#L1 演示';
-        });
-        html = scenarioJson(html, 'scenario-runtime', rt => {
-          rt.steps[0].caption = '说明一 队列#L1 演示';
-        });
-        writeFileSync(interactivePath, html, 'utf8');
-        const digest = sha256File(interactivePath);
-        cfg.interactiveDiagrams[0].sha256 = digest;
-        cfg.expectedIdentity.interactiveDiagrams[0].html = digest;
-        writeFileSync(scenarioBuiltCfg, JSON.stringify(cfg), 'utf8');
-        const cr = runScript(checkReportScript, scenarioBuiltCfg, caseDir, ['--check-active-ids']);
-        results.push({
-          name, kind: 'positive',
-          passed: cr.status === 0 && cr.json?.status === 'PASS',
-          detail: { status: cr.status, failures: cr.json?.failures },
-        });
-      } catch (error) {
-        results.push({ name, kind: 'positive', passed: false, reason: error.message });
-      } finally {
-        writeFileSync(interactivePath, origHtml, 'utf8');
-        writeFileSync(scenarioBuiltCfg, JSON.stringify(origCfg), 'utf8');
+      const rr = await renderViaLiveDiagram('scenario', makeScenarioSpec('optional'), interactivePath, caseDir);
+      scenarioRequire(rr.status === 0, `optional render failed: ${rr.stderr}`);
+      const html = readFileSync(interactivePath, 'utf8');
+      const { tags, anchors, failures } = inspectCitations(html, scenarioManifest.sources, dirname(interactivePath), caseDir);
+      scenarioRequire(tags.some(t => t.diagramKindAttr === 'interactive-scenario' && t.attrs['data-citation-mode'] === 'optional')
+        && failures.length === 0 && tags.filter(t => t.isSourceArticle).every(t =>
+          anchors.some(a => a.articleItemId === t.articleItemId && a.attrs.class === 'cite')), 'optional fixture did not retain valid citations on every owner');
+      return html;
+    });
+    await scenarioStaticNeg(results, 'unknown declared kind', 'schema-input', (_, cfg) => {
+      cfg.interactiveDiagrams[0].kind = 'scenraio';
+    }, 2);
+    await scenarioStaticNeg(results, 'missing declared kind', scCanvas, (_, cfg) => { delete cfg.interactiveDiagrams[0].kind; });
+    for (const kind of ['flow', 'class', 'lifecycle', 'sequence']) {
+      await scenarioStaticNeg(results, `cross-type declaration ${kind}`, scCanvas, (_, cfg) => {
+        cfg.interactiveDiagrams[0].kind = kind;
+      });
+    }
+    await scenarioStaticNeg(results, 'expectedIdentity kind tampering', 'incremental-identity', (_, cfg) => {
+      cfg.expectedIdentity.interactiveDiagrams[0].kind = 'sequence';
+    });
+    {
+      const name = 'N26: scenario build-check-config rejects misspelled manifest kind';
+      const input = resolve(scenarioFixture.caseDir, 'scenario-invalid-build.json');
+      const output = resolve(scenarioFixture.caseDir, 'scenario-invalid-out.json');
+      const manifest = structuredClone(scenarioManifest);
+      manifest.interactiveDiagrams[0].kind = 'scenraio';
+      writeFileSync(input, JSON.stringify(manifest), 'utf8');
+      scenarioRequire(JSON.parse(readFileSync(input, 'utf8')).interactiveDiagrams[0].kind === 'scenraio', 'manifest kind mutation missed');
+      const r = await buildScenarioConfig(input, output, scenarioFixture.caseDir);
+      results.push({
+        name, kind: 'negative',
+        passed: r.status === 2 && /interactiveDiagrams\[0\]\.kind must be .*"scenario"/.test(r.stderr) && !existsSync(output),
+        detail: { status: r.status, stderr: r.stderr.trim() },
+      });
+    }
+
+    for (const [label, category, from, to] of [
+      ['missing stage kind', scCanvas, 'data-diagram-kind="interactive-scenario"', 'data-removed-kind="interactive-scenario"'],
+      ['padded stage kind', scCanvas, 'data-diagram-kind="interactive-scenario"', 'data-diagram-kind=" interactive-scenario "'],
+      ['duplicate stage', scCanvas, '<section class="stage-panel" id="stage-panel">', '<section class="stage-panel" id="stage-panel" data-diagram-kind="interactive-scenario">'],
+      ['mismatched diagram id', scCanvas, 'data-diagram-id="core-flow" data-diagram-kind=', 'data-diagram-id="other-id" data-diagram-kind='],
+      ['mismatched geometry contract', scCanvas, 'data-geometry-contract="1"', 'data-geometry-contract="0"'],
+      ['missing architecture SVG', scCanvas, '<svg class="arch-svg"', '<svg class="removed-arch-svg"'],
+      ['missing exact index', scOwner, '<details id="diagram-source-index" open>', '<details id="alt-index" open>'],
+      ['duplicate exact index', scOwner, '</body>', '<details id="diagram-source-index"></details></body>'],
+      ['same-type node-head owner swap', scOwner, 'class="node-head-trigger" data-owner-id="node:parent"', 'class="node-head-trigger" data-owner-id="node:worker"'],
+      ['wrong active mechanism type', scOwner, 'id="active-mech-btn" data-popover-ref="mech:shared"', 'id="active-mech-btn" data-popover-ref="node:parent"'],
+      ['wrong message capsule owner type', scOwner, 'class="msg-capsule" data-edge-id="ack" data-owner-id="edge:ack"', 'class="msg-capsule" data-edge-id="ack" data-owner-id="node:parent"'],
+    ]) {
+      await scenarioStaticNeg(results, label, category, html => scenarioReplace(html, from, to));
+    }
+    await scenarioStaticNeg(results, 'wrong slot mechanism type', scOwner, html => scenarioReplace(html,
+      /(<g class="slot-item[^"]*" data-slot-id="cancel"[^>]*data-owner-id=")mech:cancel-request"/, (_, prefix) => `${prefix}node:parent"`));
+
+    await scenarioStaticNeg(results, 'orphan node article owner', scOwner, html => scenarioArticle(html, 'node:parent', article =>
+      scenarioReplace(article, 'data-item-id="node:parent"', 'data-item-id="node:unmounted"')));
+    await scenarioStaticNeg(results, 'orphan edge article owner', scOwner, html => scenarioArticle(html, 'edge:ack', article =>
+      scenarioReplace(article, 'data-item-id="edge:ack"', 'data-item-id="edge:unmounted"')));
+    await scenarioStaticNeg(results, 'duplicate owner', scOwner, html => scenarioArticle(html, 'node:worker', article =>
+      scenarioReplace(article, 'data-item-id="node:worker"', 'data-item-id="node:parent"')));
+    await scenarioStaticNeg(results, 'duplicate article fragment id', scOwner, html => scenarioArticle(html, 'node:worker', article =>
+      scenarioReplace(article, 'id="idx-node_worker"', 'id="idx-node_parent"')));
+    await scenarioStaticNeg(results, 'unverified owner without citation', scOwner, html => scenarioArticle(html, 'mech:index-only', article =>
+      scenarioReplace(
+        scenarioReplace(article, '<article class="idx-item"', '<article data-certainty="unverified" class="idx-item"'),
+        /<a [^>]* class="cite">[\s\S]*?<\/a>/, '',
+      )));
+    await scenarioStaticNeg(results, 'index owner kind/prefix mismatch', scOwner, html => scenarioArticle(html, 'edge:ack', article =>
+      scenarioReplace(article, 'data-owner-kind="edge"', 'data-owner-kind="mechanism"')));
+    await scenarioStaticNeg(results, 'stray item-id', scCanvas, html => scenarioReplace(html, '<div class="step-strip">', '<div class="step-strip" data-item-id="node:parent">'));
+    await scenarioStaticNeg(results, 'article ref-link', 'interactive-diagram-cite-class', html => scenarioArticle(html, 'mech:index-only', article =>
+      scenarioReplace(article, '</article>', '<a class="ref-link" href="#idx-node_parent">see parent</a></article>')));
+    await scenarioStaticNeg(results, 'article plain anchor', 'interactive-diagram-cite-class', html => scenarioArticle(html, 'mech:index-only', article =>
+      scenarioReplace(article, '</article>', '<a href="#idx-node_parent">see parent</a></article>')));
+    await scenarioStaticNeg(results, 'non-reader anchor outside articles within index', scOwner, html =>
+      scenarioReplace(html, '<ol class="reader-steps">', '<a href="#idx-node_parent">see parent</a><ol class="reader-steps">'));
+
+    const archiveHref = citation(archSource, 'pkg/worker.js', 1, 2, dirname(scenarioFixture.interactivePath)).attrs.href;
+    const gitHref = citation(gitSource, 'src/app.ts', 1, 3, dirname(scenarioFixture.interactivePath)).attrs.href;
+    await scenarioStaticNeg(results, 'archive citation digest mismatch', 'citation-binding', html => scenarioArticle(html, 'edge:ack', article =>
+      scenarioReplace(article, `data-digest="${archSource.sha256}"`, `data-digest="${'0'.repeat(64)}"`)));
+    await scenarioStaticNeg(results, 'archive file digest mismatch', 'archive-identity', (_, cfg) => {
+      cfg.sources.find(s => s.id === 'arch').sha256 = '0'.repeat(64);
+    });
+    await scenarioStaticNeg(results, 'archive range exceeds source', 'source-range', html => scenarioArticle(html, 'edge:ack', article => {
+      const outOfRange = citation(archSource, 'pkg/worker.js', 1, 8, dirname(scenarioFixture.interactivePath));
+      return scenarioReplace(article, /<a [^>]* class="cite">[\s\S]*?<\/a>/, outOfRange.html);
+    }));
+
+    const inReaderCard = (html, stepId, update) => scenarioReplace(html,
+      new RegExp(`<li class="reader-step" data-reader-step-id="${stepId}">[\\s\\S]*?(?=\\n  <(?:ul class="reader-hops"|p class="reader-empty"))`), update);
+    for (const [label, dest] of [
+      ['node target', '#idx-node_parent'], ['edge target', '#idx-edge_ack'],
+      ['missing target', '#idx-mech_missing'], ['outgoing URL', 'https://example.com/docs'],
+      ['same-type wrong step mechanism', '#idx-mech_cancel-ack'],
+    ]) {
+      await scenarioStaticNeg(results, `reader link ${label}`, scReader, html => inReaderCard(html, 'request', card =>
+        scenarioReplace(card, 'href="#idx-mech_cancel-request"', `href="${dest}"`)));
+    }
+    await scenarioStaticNeg(results, 'reader adds another step’s valid mechanism', scReader, html => inReaderCard(html, 'request', card =>
+      scenarioReplace(card, /(<p class="reader-mechs">[^\n]+)<\/p>/, (_, head) =>
+        `${head} · <a class="reader-mech-link" href="#idx-mech_cancel-ack">确认退出</a></p>`)));
+    await scenarioStaticNeg(results, 'reader link moved outside the index', scReader, html => {
+      const target = /<a class="reader-mech-link" href="#idx-mech_cancel-ack">[^<]+<\/a>/;
+      const link = html.match(target)?.[0];
+      scenarioRequire(Boolean(link), 'acknowledgement reader link missing');
+      return scenarioReplace(scenarioReplace(html, target, ''), '</body>', `${link}</body>`);
+    });
+    await scenarioStaticNeg(results, 'reader link follows an implicit list-item close', scReader, html => inReaderCard(html, 'idle', card =>
+      scenarioReplace(card, '<p class="reader-mechs">', '<li class="not-a-reader-step"><p class="reader-mechs">')));
+    await scenarioStaticNeg(results, 'reader link carries citation markers', scReader, html => inReaderCard(html, 'request', card =>
+      scenarioReplace(card, '<a class="reader-mech-link" href="#idx-mech_cancel-request">', '<a class="reader-mech-link" data-source-id="demo" href="#idx-mech_cancel-request">')));
+    await scenarioStaticNeg(results, 'ordinary external navigation outside index', scOwner, html =>
+      scenarioReplace(html, '</body>', '<a href="https://example.com/docs">external navigation</a></body>'));
+    await scenarioStaticNeg(results, 'schemeless-slash https: external navigation outside index', scOwner, html =>
+      scenarioReplace(html, '</body>', '<a href="https:example.com/docs">external navigation</a></body>'));
+
+    for (const [label, mutate] of [
+      ['broken mechanism reference', m => { m.steps[1].mechanismIds[0] = 'missing'; }],
+      ['broken hop edge reference', m => { m.steps[1].hops[0].edgeId = 'missing'; }],
+      ['hop mechanism exists but belongs to a different step', m => { m.steps[1].hops[0].mechanismId = 'cancel-ack'; }],
+      ['hop ignores edge-owned citation', m => { m.steps[3].hops[0].ownerId = 'mech:cancel-ack'; }],
+      ['borrowed edge cites a different mechanism', m => { m.steps[1].hops[0].ownerId = 'mech:cancel-request'; }],
+    ]) {
+      await scenarioStaticNeg(results, `runtime ${label}`, scRuntime, html => scenarioJson(html, 'scenario-runtime', mutate));
+    }
+    await scenarioStaticNeg(results, 'runtime script missing', scRuntime, html =>
+      scenarioReplace(html, /<script id="scenario-runtime" type="application\/json">[\s\S]*?<\/script>/, ''));
+
+    await scenarioStaticNeg(results, 'meta takes another owner’s verified href', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+      scenarioRequire(!meta.expectedLinksByOwner['node:parent'].some(link => link.href === archiveHref), 'cross-owner href already belongs to parent');
+      meta.expectedLinksByOwner['node:parent'][0].href = archiveHref;
+    }));
+    await scenarioStaticNeg(results, 'meta duplicates expected owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+      meta.expectedOwnerIds[1] = meta.expectedOwnerIds[0];
+    }));
+    await scenarioStaticNeg(results, 'meta drops an expected link map owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+      delete meta.expectedLinksByOwner['edge:ack'];
+    }));
+    await scenarioStaticNeg(results, 'meta empty list for a valid owner', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+      meta.expectedLinksByOwner['edge:ack'] = [];
+    }));
+    await scenarioStaticNeg(results, 'meta citation must have cite kind', scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+      meta.expectedLinksByOwner['edge:ack'][0].kind = 'ref';
+    }));
+    await scenarioStaticNeg(results, 'meta duplicate script ID', scScript, html =>
+      scenarioReplace(html, '</body>', '<script id="scenario-meta" type="application/json">{}</script></body>'));
+    await scenarioStaticNeg(results, 'meta executable same-name script', scScript, html =>
+      scenarioReplace(html, '<script id="scenario-meta" type="application/json">', '<script id="scenario-meta">'));
+    await scenarioStaticNeg(results, 'meta duplicate JSON key conceals archive source URL', scScript, html =>
+      scenarioReplace(html, /(<script id="scenario-meta" type="application\/json">\s*\{)/, (_, open) =>
+        `${open}"note":${JSON.stringify(archiveHref)},"note":"ordinary text",`));
+    await scenarioStaticNeg(results, 'unclosed meta at EOF with duplicate JSON key conceals Git source URL', scScript, html => {
+      const metaRe = /<script id="scenario-meta" type="application\/json">([\s\S]*?)<\/script>/;
+      const match = html.match(metaRe);
+      scenarioRequire(Boolean(match), 'scenario-meta script missing');
+      const patchedBody = scenarioReplace(match[1], /^\s*\{/,
+        `{"evil":${JSON.stringify(gitHref)},"evil":"ok",`);
+      return `${scenarioReplace(html, metaRe, '')}\n<script id="scenario-meta" type="application/json">${patchedBody}`;
+    });
+    await scenarioStaticNeg(results, 'meta bad JSON', scScript, html =>
+      scenarioReplace(html, /(<script id="scenario-meta" type="application\/json">)[\s\S]*?(<\/script>)/, (_, open, close) => `${open}{bad${close}`));
+    for (const [sourceName, href, owner] of [['Git', gitHref, 'node:parent'], ['archive', archiveHref, 'edge:ack']]) {
+      await scenarioStaticNeg(results, `meta link label hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+        scenarioRequire(meta.expectedLinksByOwner[owner][0].href === href, 'expected a verified link with exactly the same href');
+        meta.expectedLinksByOwner[owner][0].label = href;
+      }));
+      await scenarioStaticNeg(results, `meta other field hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-meta', meta => {
+        meta.expectedLinksByOwner[owner][0].extra = href;
+      }));
+      await scenarioStaticNeg(results, `runtime field hides a ${sourceName} source URL`, scScript, html => scenarioJson(html, 'scenario-runtime', runtime => {
+        runtime.steps[0].caption = href;
+      }));
+      await scenarioStaticNeg(results, `executable script hides a ${sourceName} source URL`, scScript, html =>
+        scenarioReplace(html, '</body>', `<script>void ${JSON.stringify(href)};</script></body>`));
+    }
+
+    {
+      const name = 'P29b: scenario natural-language token with #L1 (no path separator or extension) does not false-positive';
+      if (!scenarioBaseline) {
+        results.push({ name, kind: 'positive', passed: false, reason: 'missing P29 baseline' });
+      } else {
+        const { caseDir, interactivePath, configPath } = cloneScenarioFixture();
+        const { html: origHtml, cfg: origCfg } = scenarioBaseline;
+        const cfg = structuredClone(origCfg);
+        try {
+          let html = scenarioJson(origHtml, 'scenario-meta', m => {
+            m.expectedLinksByOwner['node:parent'][0].label = '说明一 队列#L1 演示';
+          });
+          html = scenarioJson(html, 'scenario-runtime', rt => {
+            rt.steps[0].caption = '说明一 队列#L1 演示';
+          });
+          writeFileSync(interactivePath, html, 'utf8');
+          const digest = sha256File(interactivePath);
+          cfg.interactiveDiagrams[0].sha256 = digest;
+          cfg.expectedIdentity.interactiveDiagrams[0].html = digest;
+          writeFileSync(configPath, JSON.stringify(cfg), 'utf8');
+          const cr = await runScriptAsync(checkReportScript, configPath, caseDir, ['--check-active-ids']);
+          results.push({
+            name, kind: 'positive',
+            passed: cr.status === 0 && cr.json?.status === 'PASS',
+            detail: { status: cr.status, failures: cr.json?.failures },
+          });
+        } catch (error) {
+          results.push({ name, kind: 'positive', passed: false, reason: error.message });
+        }
       }
     }
-  }
+  }, { after: ['scenario-static-baseline'], shardCost: 110 });
 
   let scenarioDrill = null;
-  {
+  cases.add("scenario-browser-baseline", async (results) => {
     const name = 'P30: five live-diagram types plus two static preview themes pass in a single shell browser run';
     if (!p25Drill || !scenarioBaseline) {
       results.push({ name, kind: 'positive', passed: false, reason: 'missing P25 or P29 fixture' });
@@ -3286,11 +3375,11 @@ try {
       manifest.sources.push(archSource);
       manifest.interactiveDiagrams.push(...scenarioManifest.interactiveDiagrams);
       writeFileSync(input, JSON.stringify(manifest), 'utf8');
-      const build = buildScenarioConfig(input, cfgPath, cwd);
-      const cr = build.status === 0 ? runScript(checkReportScript, cfgPath, cwd, ['--check-active-ids']) : null;
-      const cp = build.status === 0 ? runScript(checkPackageScript, cfgPath, cwd) : null;
+      const build = await buildScenarioConfig(input, cfgPath, cwd);
+      const cr = build.status === 0 ? (await runScriptAsync(checkReportScript, cfgPath, cwd, ['--check-active-ids'])) : null;
+      const cp = build.status === 0 ? (await runScriptAsync(checkPackageScript, cfgPath, cwd)) : null;
       const receiptPath = resolve(cwd, 'receipts/scenario-browser.json');
-      const browser = build.status === 0 ? runBrowserCheck(reportPath, ['--config', cfgPath, '--out', receiptPath], cwd) : null;
+      const browser = build.status === 0 ? (await runBrowserCheck(reportPath, ['--config', cfgPath, '--out', receiptPath], cwd)) : null;
       const receipt = existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, 'utf8')) : null;
       const frames = receipt?.interactiveIframesChecked ?? [];
       const expectedFrames = manifest.interactiveDiagrams;
@@ -3325,12 +3414,12 @@ try {
         name, kind: 'positive', passed,
         detail: { build: build.status, checkReport: cr?.status, reportFailures: cr?.json?.failures, checkPackage: cp?.status,
           browser: browser?.status, receipt: receipt?.status, assetsMatch, previewsMatch, bothReaderViewports, stayedPaused,
-          step, index: idx, violations: receipt?.violations, reason: receipt?.reason, elapsedMs: browser?.elapsedMs },
+          step, index: idx, violations: receipt?.violations, reason: receipt?.reason, elapsedMs: browser?.elapsedMs, ...(browser?.diag && { diag: browser.diag }) },
       });
     }
-  }
+  }, { serial: true, after: ['P25', 'scenario-static-baseline'] });
 
-  function scenarioBrowserNeg(name, expected, mutate, extraArgs = [], assertReceipt = () => true) {
+  async function scenarioBrowserNeg(results, name, expected, mutate, extraArgs = [], assertReceipt = () => true) {
     name = `N27: scenario ${name}`;
     if (!scenarioDrill) {
       results.push({ name, kind: 'negative', passed: false, reason: 'missing five-diagram fixture' });
@@ -3350,7 +3439,7 @@ try {
       const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
       cfg.interactiveDiagrams.find(d => d.id === 'core-flow').sha256 = sha256File(child);
       writeFileSync(cfgPath, JSON.stringify(cfg), 'utf8');
-      const br = runBrowserCheck(resolve(cwd, 'pkg/report.html'), ['--config', cfgPath, '--out', receiptPath, ...extraArgs], cwd);
+      const br = await runBrowserCheck(resolve(cwd, 'pkg/report.html'), ['--config', cfgPath, '--out', receiptPath, ...extraArgs], cwd);
       const receipt = existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, 'utf8')) : null;
       const checks = receipt?.violations ?? [];
       results.push({
@@ -3358,7 +3447,7 @@ try {
         passed: expected === null
           ? br.status === 2 && receipt?.status === 'UNVERIFIED' && assertReceipt(receipt, checks)
           : br.status === 1 && receipt?.status === 'FAIL' && checks.some(v => v.check === expected) && assertReceipt(receipt, checks),
-        detail: { status: br.status, reason: receipt?.reason, expected, observed: checks.map(v => `${v.viewport}:${v.check}`) },
+        detail: { status: br.status, reason: receipt?.reason, expected, observed: checks.map(v => `${v.viewport}:${v.check}`), ...(br.diag && { diag: br.diag }) },
       });
     } catch (error) {
       results.push({ name, kind: 'negative', passed: false, reason: error.message });
@@ -3367,41 +3456,51 @@ try {
 
   const inBothScenarioViewports = check => (_, violations) =>
     ['1440x900', '390x844'].every(vp => violations.some(v => v.check === check && v.viewport === `standalone-nojs:core-flow.html@${vp}`));
-  for (const [label, check, mutate] of [
-    ['default index closed', 'standalone-nojs-index', html =>
-      scenarioReplace(html, '<details id="diagram-source-index" open>', '<details id="diagram-source-index">')],
-    ['reader step removed', 'standalone-nojs-scenario-steps', html =>
-      scenarioReplace(html, /<li class="reader-step" data-reader-step-id="idle">[\s\S]*?<\/li>/, '')],
-    ['reader step hidden in no-JS', 'standalone-nojs-scenario-steps', html =>
-      scenarioReplace(html, '</style>', 'html:not([data-js="1"]) [data-reader-step-id="request"] { opacity: 0 !important; }\n</style>')],
-    ['toolbar visible in no-JS', 'standalone-nojs-scenario-toolbar', html =>
-      scenarioReplace(html, '</style>', 'html:not([data-js="1"]) .step-track-wrap { display: flex !important; }\n</style>')],
-  ]) scenarioBrowserNeg(label, check, mutate, [], inBothScenarioViewports(check));
+  cases.add("scenario-browser-mutations", async (results) => {
+    for (const [label, check, mutate] of [
+      ['default index closed', 'standalone-nojs-index', html =>
+        scenarioReplace(html, '<details id="diagram-source-index" open>', '<details id="diagram-source-index">')],
+      ['reader step removed', 'standalone-nojs-scenario-steps', html =>
+        scenarioReplace(html, /<li class="reader-step" data-reader-step-id="idle">[\s\S]*?<\/li>/, '')],
+      ['reader step hidden in no-JS', 'standalone-nojs-scenario-steps', html =>
+        scenarioReplace(html, '</style>', 'html:not([data-js="1"]) [data-reader-step-id="request"] { opacity: 0 !important; }\n</style>')],
+      ['toolbar visible in no-JS', 'standalone-nojs-scenario-toolbar', html =>
+        scenarioReplace(html, '</style>', 'html:not([data-js="1"]) .step-track-wrap { display: flex !important; }\n</style>')],
+    ]) await scenarioBrowserNeg(results, label, check, mutate, [], inBothScenarioViewports(check));
+  }, { after: ['scenario-browser-baseline'] });
 
   const probeEndpoint = '127.0.0.1:9';
   const probeScript = `<script>void fetch('http://${probeEndpoint}/scenario-http').catch(() => {}); new WebSocket('ws://${probeEndpoint}/scenario-ws');</script>`;
-  scenarioBrowserNeg('startup HTTP and WebSocket attempts', 'external-network-attempt', html =>
-    scenarioReplace(html, '</body>', `${probeScript}</body>`), [], (_, violations) =>
-    ['http', 'ws'].every(scheme => violations.some(v => v.check === 'external-network-attempt'
-      && v.viewport === 'standalone-js:core-flow.html' && v.detail.includes(`${scheme}://${probeEndpoint}/scenario-${scheme}`))));
+  cases.add("scenario-network", async (results) => {
+    await scenarioBrowserNeg(results, 'startup HTTP and WebSocket attempts', 'external-network-attempt', html =>
+      scenarioReplace(html, '</body>', `${probeScript}</body>`), [], (_, violations) =>
+      ['http', 'ws'].every(scheme => violations.some(v => v.check === 'external-network-attempt'
+        && v.viewport === 'standalone-js:core-flow.html' && v.detail.includes(`${scheme}://${probeEndpoint}/scenario-${scheme}`))));
+  }, { after: ['scenario-browser-baseline'] });
 
   const peerJumpScript = `<script>try{const steps=['idle','run','request','acknowledge'];window.parent.addEventListener('message',ev=>{if(ev.data&&ev.data.type==='rpr-diagram-resize'&&ev.data.diagramId&&ev.data.diagramId!=='core-flow'){const cur=document.querySelector('.step-jump[aria-pressed="true"]')?.dataset?.stepId;const next=steps[(Math.max(0,steps.indexOf(cur))+1)%steps.length];document.querySelector('.step-jump[data-step-id="'+next+'"]')?.click();}});}catch{}</script>`;
-  scenarioBrowserNeg('peer tab/index toggle causing same-height scenario step jump caught as cross-talk', 'interactive-iframe-cross-talk', html =>
-    scenarioReplace(html, '</body>', `${peerJumpScript}</body>`), [], (_, violations) =>
-    violations.some(v => v.check === 'interactive-iframe-cross-talk' && v.viewport === 'desktop-1440x900'));
+  cases.add("scenario-cross-talk", async (results) => {
+    await scenarioBrowserNeg(results, 'peer tab/index toggle causing same-height scenario step jump caught as cross-talk', 'interactive-iframe-cross-talk', html =>
+      scenarioReplace(html, '</body>', `${peerJumpScript}</body>`), [], (_, violations) =>
+      violations.some(v => v.check === 'interactive-iframe-cross-talk' && v.viewport === 'desktop-1440x900'));
+  }, { after: ['scenario-browser-baseline'] });
 
   const noBrowser = resolve(workRoot, 'scenario-no-browser.exe');
   scenarioRequire(!existsSync(noBrowser), 'missing-browser mutation path already exists');
-  scenarioBrowserNeg('missing browser stays UNVERIFIED', null, html =>
-    scenarioReplace(html, '</body>', '<!-- browser path intentionally missing --></body>'),
-  ['--browser', noBrowser], r => r.reason === 'browser-not-found');
+  cases.add("scenario-missing-browser", async (results) => {
+    await scenarioBrowserNeg(results, 'missing browser stays UNVERIFIED', null, html =>
+      scenarioReplace(html, '</body>', '<!-- browser path intentionally missing --></body>'),
+    ['--browser', noBrowser], r => r.reason === 'browser-not-found');
+  }, { serial: true, after: ['scenario-browser-baseline'] });
   scenarioRequire(existsSync(process.execPath), 'CDP launch failure fixture lacks Node executable');
-  scenarioBrowserNeg('browser executable without CDP stays UNVERIFIED', null, html =>
-    scenarioReplace(html, '</body>', '<!-- launch has no DevTools endpoint --></body>'),
-  ['--browser', process.execPath], r => r.reason === 'cdp-browser-runtime-failure');
+  cases.add("scenario-cdp-failure", async (results) => {
+    await scenarioBrowserNeg(results, 'browser executable without CDP stays UNVERIFIED', null, html =>
+      scenarioReplace(html, '</body>', '<!-- launch has no DevTools endpoint --></body>'),
+    ['--browser', process.execPath], r => r.reason === 'cdp-browser-runtime-failure');
+  }, { serial: true, after: ['scenario-browser-baseline'] });
 
   // v10.6.1 (iteration-19): narrow-viewport .table-scroll anti-collapse, .cards min(100%, ...) guard & browser gate regressions
-  {
+  cases.add("narrow-table", async (results, workRoot) => {
     const tblDir = resolve(workRoot, 'narrow-table-guard');
     mkdirSync(tblDir, { recursive: true });
     const tblReportPath = resolve(tblDir, 'report.html');
@@ -3448,7 +3547,7 @@ try {
     scenarioRequire(posHtml !== baseShell, 'failed to inject wide table fixture into report-shell.html');
     writeFileSync(tblReportPath, posHtml, 'utf8');
 
-    const brPos = runBrowserCheck(tblReportPath, [], tblDir);
+    const brPos = await runBrowserCheck(tblReportPath, [], tblDir);
     const geomExpr = `(() => {
       const m = id => {
         const w = document.getElementById(id);
@@ -3474,7 +3573,7 @@ try {
       name: 'P31: report-shell.html 4-col wide table scrolls at 390px without collapse, 2-col avoids extra scroll, checkmark narrow col has zero false positive, desktop stays unclipped, and .cards resists overflow',
       kind: 'positive',
       passed: p31Passed,
-      detail: { browserExit: brPos.status, violations: brPos.json?.violations, mobGeom, deskGeom },
+      detail: { browserExit: brPos.status, violations: brPos.json?.violations, mobGeom, deskGeom, ...(brPos.diag && { diag: brPos.diag }) },
     });
 
     // N25r: stripping shell table min-width rules reproduces 390px column collapse -> table-column-collapsed
@@ -3484,13 +3583,13 @@ try {
     );
     const collapsedPath = resolve(tblDir, 'report-collapsed.html');
     writeFileSync(collapsedPath, collapsedHtml, 'utf8');
-    const brCol = runBrowserCheck(collapsedPath, [], tblDir);
+    const brCol = await runBrowserCheck(collapsedPath, [], tblDir);
     const colHits = (brCol.json?.violations ?? []).filter(v => v.viewport === 'mobile-390x844' && v.check === 'table-column-collapsed');
     results.push({
       name: 'N25r: unguarded 4-col wide table collapsing at 390px fails check-report-browser with table-column-collapsed',
       kind: 'negative',
       passed: brCol.status === 1 && colHits.length > 0,
-      detail: { status: brCol.status, mobileCollapsedHits: colHits.length, violations: brCol.json?.violations },
+      detail: { status: brCol.status, mobileCollapsedHits: colHits.length, violations: brCol.json?.violations, ...(brCol.diag && { diag: brCol.diag }) },
     });
 
     // N25s: collapsed wide table hidden inside initially closed details.drawer is caught when drawers expand at 390px
@@ -3500,7 +3599,7 @@ try {
     );
     const drawerColPath = resolve(tblDir, 'report-drawer-collapsed.html');
     writeFileSync(drawerColPath, drawerTableHtml, 'utf8');
-    const brDrawerCol = runBrowserCheck(drawerColPath, [], tblDir);
+    const brDrawerCol = await runBrowserCheck(drawerColPath, [], tblDir);
     const drawerColHits = (brDrawerCol.json?.violations ?? []).filter(
       v => v.viewport === 'mobile-390x844' && v.check === 'table-column-collapsed' && v.detail.includes('with drawers open'),
     );
@@ -3508,25 +3607,25 @@ try {
       name: 'N25s: collapsed wide table inside closed details.drawer fails table-column-collapsed when drawers expand at 390px',
       kind: 'negative',
       passed: brDrawerCol.status === 1 && drawerColHits.length > 0,
-      detail: { status: brDrawerCol.status, drawerColHits: drawerColHits.length, violations: brDrawerCol.json?.violations },
+      detail: { status: brDrawerCol.status, drawerColHits: drawerColHits.length, violations: brDrawerCol.json?.violations, ...(brDrawerCol.diag && { diag: brDrawerCol.diag }) },
     });
 
     // N25t: .table-scroll with overflow-x:hidden clipping wide table fails table-scroll-clipped
     const clippedHtml = posHtml.replace('</style>', '.table-scroll { overflow-x: hidden !important; }\n</style>');
     const clippedPath = resolve(tblDir, 'report-clipped.html');
     writeFileSync(clippedPath, clippedHtml, 'utf8');
-    const brClip = runBrowserCheck(clippedPath, [], tblDir);
+    const brClip = await runBrowserCheck(clippedPath, [], tblDir);
     const clipHits = (brClip.json?.violations ?? []).filter(v => v.viewport === 'mobile-390x844' && v.check === 'table-scroll-clipped');
     results.push({
       name: 'N25t: .table-scroll with overflow-x:hidden clipping wide table at 390px fails table-scroll-clipped',
       kind: 'negative',
       passed: brClip.status === 1 && clipHits.length > 0,
-      detail: { status: brClip.status, clipHits: clipHits.length, violations: brClip.json?.violations },
+      detail: { status: brClip.status, clipHits: clipHits.length, violations: brClip.json?.violations, ...(brClip.diag && { diag: brClip.diag }) },
     });
-  }
+  });
 
   // v10.6.2 (iteration-20): desktop nav.map scrollspy bottom-of-page fallback & click sync regressions
-  {
+  cases.add("toc-scrollspy", async (results, workRoot) => {
     const tocDir = resolve(workRoot, 'toc-scrollspy-guard');
     mkdirSync(tocDir, { recursive: true });
     const baseShell = readFileSync(reportShellPath, 'utf8');
@@ -3556,7 +3655,7 @@ try {
     const tocPosPath = resolve(tocDir, 'report-toc.html');
     writeFileSync(tocPosPath, tocPosHtml, 'utf8');
 
-    const brTocPos = runBrowserCheck(tocPosPath, [], tocDir);
+    const brTocPos = await runBrowserCheck(tocPosPath, [], tocDir);
     const tocProbe = await evalInBrowser(tocPosPath, `(async () => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       const cur = () => document.querySelector('nav.map a[aria-current="true"]')?.getAttribute('href') ?? null;
@@ -3625,7 +3724,7 @@ try {
       name: 'P32: report-shell.html nav.map highlights short last appendix at page bottom, keeps short penultimate click locked past smooth-scroll tail, handles tiny maxScroll<=24, and unlocks after non-wheel burst scroll',
       kind: 'positive',
       passed: p32Passed,
-      detail: { browserExit: brTocPos.status, violations: brTocPos.json?.violations, tocProbe, tinyProbe },
+      detail: { browserExit: brTocPos.status, violations: brTocPos.json?.violations, tocProbe, tinyProbe, ...(brTocPos.diag && { diag: brTocPos.diag }) },
     });
 
     // N25u: reverting scrollspy to legacy narrow-band IntersectionObserver fails toc-scrollspy-bottom & toc-click-sync
@@ -3655,19 +3754,19 @@ try {
     const tocNegHtml = tocPosHtml.replace(legacySpyRe, legacySpySnippet);
     const tocNegPath = resolve(tocDir, 'report-toc-legacy.html');
     writeFileSync(tocNegPath, tocNegHtml, 'utf8');
-    const brTocNeg = runBrowserCheck(tocNegPath, [], tocDir);
+    const brTocNeg = await runBrowserCheck(tocNegPath, [], tocDir);
     const bottomHits = (brTocNeg.json?.violations ?? []).filter(v => v.viewport === 'desktop-1440x900' && v.check === 'toc-scrollspy-bottom');
     const clickHits = (brTocNeg.json?.violations ?? []).filter(v => v.viewport === 'desktop-1440x900' && v.check === 'toc-click-sync');
     results.push({
       name: 'N25u: legacy narrow-band IntersectionObserver scrollspy on short last appendix fails check-report-browser with toc-scrollspy-bottom & toc-click-sync',
       kind: 'negative',
       passed: brTocNeg.status === 1 && bottomHits.length > 0 && clickHits.length > 0,
-      detail: { status: brTocNeg.status, bottomHits: bottomHits.length, clickHits: clickHits.length, violations: brTocNeg.json?.violations },
+      detail: { status: brTocNeg.status, bottomHits: bottomHits.length, clickHits: clickHits.length, violations: brTocNeg.json?.violations, ...(brTocNeg.diag && { diag: brTocNeg.diag }) },
     });
-  }
+  });
 
   // v10.6.3 (iteration-21): actual report iframe widths, instance identity and all-tab traversal.
-  {
+  cases.add("iframe-widths-and-tabs", async (results, workRoot) => {
     const cwd = resolve(workRoot, 'desktop-embedded-stage');
     const pkg = resolve(cwd, 'pkg');
     const diagrams = resolve(pkg, 'diagrams');
@@ -3696,11 +3795,11 @@ try {
       writeFileSync(path, html, 'utf8');
       return { id, kind, path, html, href: 'diagrams/' + name + '.html' };
     };
-    const render = (name, kind, spec, mutate = html => html) => {
+    const render = async (name, kind, spec, mutate = html => html) => {
       const input = resolve(cwd, name + '.json');
       const path = resolve(diagrams, name + '.html');
       writeFileSync(input, JSON.stringify(spec), 'utf8');
-      const rendered = runLiveDiagramCli(['render', kind, input, path], cwd);
+      const rendered = await runLiveDiagramCli(['render', kind, input, path], cwd);
       if (rendered.status !== 0) throw new Error('could not render fixture ' + name + ': ' + rendered.stderr);
       return storeAsset(name, kind, spec.diagramId, mutate(readFileSync(path, 'utf8')));
     };
@@ -3725,11 +3824,11 @@ try {
       }), 'utf8');
       return { path, config };
     };
-    const runCase = (report, status) => {
-      const checked = runBrowserCheck(report.path, ['--config', report.config], cwd);
+    const runCase = async (report, status) => {
+      const checked = await runBrowserCheck(report.path, ['--config', report.config], cwd);
       return {
         passed: checked.status === status && checked.json?.status === (status === 0 ? 'PASS' : 'FAIL'),
-        exit: checked.status, elapsedMs: checked.elapsedMs, violations: checked.json?.violations ?? [], receipt: checked.json,
+        exit: checked.status, elapsedMs: checked.elapsedMs, violations: checked.json?.violations ?? [], receipt: checked.json, diag: checked.diag,
       };
     };
     const stageCheck = 'interactive-iframe-stage-horizontal-overflow';
@@ -3743,7 +3842,7 @@ try {
         name, kind: 'negative', passed: result.passed && hits.length === expectations.length && uniqueMatches
           && hits.every(hit => hit.viewport === 'desktop-1440x900' && hit.iframeWidth > 0 && hit.clientWidth > 0
             && hit.delta === hit.scrollWidth - hit.clientWidth && hit.delta > 1 && Boolean(hit.instanceKey && hit.kind && hit.stage && hit.overflowX)),
-        detail: { exit: result.exit, hits, violations: result.violations },
+        detail: { exit: result.exit, hits, violations: result.violations, ...(result.diag && { diag: result.diag }) },
       });
     };
     const measure = (report, width, height, noJs) => evalInBrowser(report.path, `(() => {
@@ -3761,11 +3860,11 @@ try {
       ...(noJs ? { beforeNavigate: (session, sid) => session.send('Emulation.setScriptExecutionDisabled', { value: true }, sid) } : {}),
     });
 
-    const near = render('near', 'flow', flow('near', [flowView('main', 1403)]));
-    const one = render('plus-one', 'flow', flow('plus-one', [flowView('main', 1408)]));
-    const two = render('plus-two', 'flow', flow('plus-two', [flowView('main', 1409)]));
+    const near = await render('near', 'flow', flow('near', [flowView('main', 1403)]));
+    const one = await render('plus-one', 'flow', flow('plus-one', [flowView('main', 1408)]));
+    const two = await render('plus-two', 'flow', flow('plus-two', [flowView('main', 1409)]));
     const fitReport = makeReport('fit', figure(near) + figure(one), [near, one]);
-    const fit = runCase(fitReport, 0);
+    const fit = await runCase(fitReport, 0);
     const observations = [];
     for (const [width, height, noJs] of [[1440, 900, false], [390, 844, false], [1440, 900, true], [390, 844, true]]) {
       observations.push(await measure(fitReport, width, height, noJs));
@@ -3779,11 +3878,11 @@ try {
         && observations[4].clientWidth === 998 && observations[4].scrollWidth === 999
         && observations.slice(1, 4).every(p => p.scrollWidth > p.clientWidth + 1 && p.rootFits)
         && observations[1].js === '1' && observations.slice(2, 4).every(p => p.js === null),
-      detail: { exit: fit.exit, observations, violations: fit.violations },
+      detail: { exit: fit.exit, observations, violations: fit.violations, ...(fit.diag && { diag: fit.diag }) },
     });
 
     const linkedReport = makeReport('linked-drawers', figure(near), [near]);
-    const linkedCheck = runCase(linkedReport, 0);
+    const linkedCheck = await runCase(linkedReport, 0);
     const secondFigure = figure(one).replace(' src="' + one.href + '"', ' src="about:blank" data-late-src="' + one.href + '"');
     const linkedBody = figure(near) + secondFigure;
     const insertFigures = html => html.replace('</section>', linkedBody + '</section>');
@@ -3845,13 +3944,13 @@ try {
       kind: 'positive',
       passed: linkedCheck.passed && emptyHidden === true && linkedProbes.every(probe => probe.ready
         && probe.bodyPresent === probe.withBody && probe.initial && probe.opened && probe.lateOpened && probe.closed),
-      detail: { exit: linkedCheck.exit, violations: linkedCheck.violations, linkedProbes, emptyHidden },
+      detail: { exit: linkedCheck.exit, violations: linkedCheck.violations, linkedProbes, emptyHidden, ...(linkedCheck.diag && { diag: linkedCheck.diag }) },
     });
 
     const old = storeAsset('old-padding', 'flow', near.id, scenarioReplace(near.html,
       'html[data-embedded="1"] .diagram-shell { padding-inline: 12px; }', ''));
     const oldReport = makeReport('old-padding', figure(old) + figure(two), [old, two]);
-    const oldResult = runCase(oldReport, 1);
+    const oldResult = await runCase(oldReport, 1);
     const oldProbe = await measure(oldReport, 1440, 900, false);
     expectStageHits('N26a: 982px legacy padding and +2px trigger only the local desktop-stage check', {
       ...oldResult, passed: oldResult.passed && oldProbe.rootFits && oldProbe.clientWidth === 982
@@ -3859,53 +3958,53 @@ try {
     }, [{ diagramId: near.id, clientWidth: 982, delta: 13 }, { diagramId: two.id, clientWidth: 998, delta: 2 }]);
 
     const trio = [flowView('first', 940), flowView('second', 940), flowView('third', 1420)];
-    const wideThird = render('wide-third', 'flow', flow('wide-third', trio));
-    const classWide = render('class-wide', 'class', {
+    const wideThird = await render('wide-third', 'flow', flow('wide-third', trio));
+    const classWide = await render('class-wide', 'class', {
       diagramId: 'class-wide', title: '核心实体', citationMode: 'v3-strict', columns: 1,
       types: [{ id: 'one', label: 'Runner', zhName: '执行器', kind: 'class', row: 0, col: 0, citations: [cite] }],
     }, html => style(html, '.stage-wrap > .stage { min-width: 1100px }'));
     const respFit = [flowView('compact', 1500, 0), flowView('desktop', 1403, 640), flowView('wider', 1500, 1200)];
-    const responsiveFit = render('resp-fit', 'flow', flow('resp-fit', respFit, true));
-    const responsiveWide = render('resp-wide', 'flow', flow('resp-wide', [
+    const responsiveFit = await render('resp-fit', 'flow', flow('resp-fit', respFit, true));
+    const responsiveWide = await render('resp-wide', 'flow', flow('resp-wide', [
       flowView('compact', 900, 0), flowView('desktop', 1440, 640), flowView('wider', 900, 1200),
     ], true));
-    const noStage = render('no-stage', 'flow', flow('no-stage', [flowView('main', 900)]),
+    const noStage = await render('no-stage', 'flow', flow('no-stage', [flowView('main', 900)]),
       html => style(html, 'html[data-js="1"] .svg-stage { display: none }'));
-    const panelConfused = render('panel-confused', 'flow', flow('panel-confused', respFit, true),
+    const panelConfused = await render('panel-confused', 'flow', flow('panel-confused', respFit, true),
       html => style(html, 'html[data-js="1"] .view-panel[data-layout-min-width="1200"] { display: block !important }'));
     const widthAssets = [wideThird, classWide, responsiveWide];
     expectStageHits('N26b: third tab, legacy-shaped class stage-wrap and the current responsive panel overflow',
-      runCase(makeReport('layout-negative', widthAssets.map(a => figure(a)).join(''), widthAssets), 1),
+      (await runCase(makeReport('layout-negative', widthAssets.map(a => figure(a)).join(''), widthAssets), 1)),
       [{ diagramId: wideThird.id, viewId: 'third', action: 'tab' }, { diagramId: classWide.id, kind: 'class', stage: '.stage-wrap' },
         { diagramId: responsiveWide.id, viewId: 'desktop', action: 'initial' }]);
-    const malformed = runCase(makeReport('stage-contract', figure(noStage) + figure(panelConfused), [noStage, panelConfused]), 1);
+    const malformed = await runCase(makeReport('stage-contract', figure(noStage) + figure(panelConfused), [noStage, panelConfused]), 1);
     results.push({
       name: 'N26c: missing visible stage and multiple visible responsive panels fail the desktop iframe contract',
       kind: 'negative', passed: malformed.passed && [noStage.id, panelConfused.id].every(id =>
         malformed.violations.some(v => v.viewport === 'desktop-1440x900' && v.check === 'interactive-iframe-contract' && v.detail.includes(id))),
-      detail: { exit: malformed.exit, violations: malformed.violations },
+      detail: { exit: malformed.exit, violations: malformed.violations, ...(malformed.diag && { diag: malformed.diag }) },
     });
 
     const specForScenario = diagramId => ({ ...makeScenarioSpec('optional'), diagramId });
-    const scenarioInitial = render('scenario-init', 'scenario', specForScenario('scenario-init'),
+    const scenarioInitial = await render('scenario-init', 'scenario', specForScenario('scenario-init'),
       html => style(html, '.svg-stage .arch-svg { min-width: 1050px }'));
     const capAt = selector => html => style(html, [
       'html[data-js="1"] .svg-stage .arch-svg { min-width: 995px }',
       'html[data-js="1"] .diagram-shell:has(' + selector + ')::after { content: ""; display: block; height: 2470px }',
     ].join('\n'));
-    const scenarioStep = render('scenario-step', 'scenario', specForScenario('scenario-step'),
+    const scenarioStep = await render('scenario-step', 'scenario', specForScenario('scenario-step'),
       capAt('.step-jump[data-step-id="run"][aria-pressed="true"]'));
-    const scenarioIndex = render('scenario-index', 'scenario', specForScenario('scenario-index'),
+    const scenarioIndex = await render('scenario-index', 'scenario', specForScenario('scenario-index'),
       capAt('#diagram-source-index[open]'));
     const scenarios = [scenarioInitial, scenarioStep, scenarioIndex];
     expectStageHits('N26d: scenario checks the initial stage and remeasures width after step and index height changes',
-      runCase(makeReport('scenario-actions', scenarios.map(a => figure(a)).join(''), scenarios), 1),
+      (await runCase(makeReport('scenario-actions', scenarios.map(a => figure(a)).join(''), scenarios), 1)),
       [{ diagramId: scenarioInitial.id, stage: '#stage-panel .svg-stage', action: 'initial' },
         { diagramId: scenarioStep.id, action: 'step' }, { diagramId: scenarioIndex.id, action: 'index' }]);
 
     const sharedId = 'same ["diagram"] & view';
     const sharedViews = [flowView('first', 940), flowView('second', 940), flowView('third', 940)];
-    const shared = render('same-asset', 'flow', flow(sharedId, sharedViews));
+    const shared = await render('same-asset', 'flow', flow(sharedId, sharedViews));
     const focusedCase = makeReport('drawer-and-duplicate',
       drawer(true, figure(shared, '#view-second', 'start-on-second'))
       + drawer(false, figure(shared, '', 'initially-hidden')) + figure(responsiveFit),
@@ -3925,19 +4024,19 @@ try {
           }
         });
       })();`);
-    const focused = runCase(focusedCase, 0);
+    const focused = await runCase(focusedCase, 0);
     results.push({
       name: 'P32: same-asset iframes, quoted ID, equal tab labels, hash to second tab, mixed drawers and hidden wide responsive panels pass',
       kind: 'positive', passed: focused.passed && focused.receipt?.interactiveIframesChecked?.length === 2
         && focused.receipt.interactiveIframesChecked.some(f => f.id === sharedId),
-      detail: { exit: focused.exit, assets: focused.receipt?.interactiveIframesChecked, violations: focused.violations },
+      detail: { exit: focused.exit, assets: focused.receipt?.interactiveIframesChecked, violations: focused.violations, ...(focused.diag && { diag: focused.diag }) },
     });
 
-    const foldedWide = render('folded-wide', 'flow', flow('folded-wide', [flowView('main', 1420)]));
-    const foldedSilent = render('folded-silent', 'flow', flow('folded-silent', [flowView('main', 900)]), html => html
+    const foldedWide = await render('folded-wide', 'flow', flow('folded-wide', [flowView('main', 1420)]));
+    const foldedSilent = await render('folded-silent', 'flow', flow('folded-silent', [flowView('main', 900)]), html => html
       .replaceAll("type: 'rpr-diagram-ready'", "type: 'test-withheld-ready'")
       .replaceAll("type: 'rpr-diagram-resize'", "type: 'test-withheld-resize'"));
-    const unfolded = runCase(makeReport('folded-negatives', figure(near) + drawer(false, figure(foldedWide) + figure(foldedSilent)),
+    const unfolded = await runCase(makeReport('folded-negatives', figure(near) + drawer(false, figure(foldedWide) + figure(foldedSilent)),
       [near, foldedWide, foldedSilent]), 1);
     const silent = unfolded.violations.filter(v => v.check === 'interactive-iframe-handshake' && v.detail.includes(foldedSilent.id));
     expectStageHits('N26e: folded wide stage is sampled when open and a newly visible silent frame fails both viewports', {
@@ -3960,13 +4059,19 @@ try {
     // Distinct reports bind the same special asset ID to each mutated absolute path.
     for (const [i, asset] of badTabs.entries()) {
       const mode = i === badTabs.length - 1 ? 'cannot-restore' : null;
-      const checked = runCase(makeReport('bad-tabs-' + i, figure(asset), [asset]), 1);
+      const checked = await runCase(makeReport('bad-tabs-' + i, figure(asset), [asset]), 1);
       results.push({
         name: 'N26f: malformed tab ' + asset.href, kind: 'negative',
         passed: checked.passed && checked.violations.some(v => v.check === 'interactive-iframe-shrink'
           && v.viewport === 'desktop-1440x900' && v.detail.includes('(tab)')
           && v.detail.includes(mode ? 'restoreOk=false' : 'midOk=false')),
-        detail: { exit: checked.exit, violations: checked.violations },
+        detail: {
+          exit: checked.exit,
+          reason: checked.receipt?.reason,
+          detail: checked.receipt?.detail,
+          violations: checked.violations,
+          ...(checked.diag && { diag: checked.diag }),
+        },
       });
     }
 
@@ -3978,18 +4083,18 @@ try {
         peer.contentDocument.querySelector('.tab-btn[data-view-target="second"]').click();
       });
     })();`));
-    const drift = runCase(makeReport('peer-drift', figure(correlated, '', 'actor') + figure(correlated, '', 'peer'), [correlated]), 1);
+    const drift = await runCase(makeReport('peer-drift', figure(correlated, '', 'actor') + figure(correlated, '', 'peer'), [correlated]), 1);
     results.push({
       name: 'N26g: only the third tab changes an equal-height peer, including a second iframe of the same asset',
       kind: 'negative', passed: drift.passed && drift.violations.some(v => v.check === 'interactive-iframe-cross-talk'
         && v.viewport === 'desktop-1440x900' && v.detail.includes('(tab)') && v.detail.includes('iframe-')),
-      detail: { exit: drift.exit, violations: drift.violations },
+      detail: { exit: drift.exit, violations: drift.violations, ...(drift.diag && { diag: drift.diag }) },
     });
 
     const rootOverflow = `html[data-js="1"]:not([data-test-recovered])::after {
       content: ""; position: absolute; left: 100vw; top: 0; width: 32px; height: 1px;
     }`;
-    const recovering = render('recovering-handshake', 'flow', flow('recovering-handshake', trio), html => {
+    const recovering = await render('recovering-handshake', 'flow', flow('recovering-handshake', trio), html => {
       const deferred = scenarioReplace(scenarioReplace(html,
         "window.parent.postMessage({ type: 'rpr-diagram-ready'", "postAfterDrawer({ type: 'rpr-diagram-ready'"),
         "window.parent.postMessage({ type: 'rpr-diagram-resize'", "postAfterDrawer({ type: 'rpr-diagram-resize'");
@@ -4006,9 +4111,9 @@ try {
         };
       </script></head>`), rootOverflow);
     });
-    const persistent = render('persistent-root-overflow', 'flow', flow('persistent-root-overflow', [flowView('main', 900)]),
+    const persistent = await render('persistent-root-overflow', 'flow', flow('persistent-root-overflow', [flowView('main', 900)]),
       html => style(html, rootOverflow));
-    const recovered = runCase(makeReport('recovering-handshake',
+    const recovered = await runCase(makeReport('recovering-handshake',
       figure(recovering, '', 'recovering') + figure(persistent) + drawer(false, '<p>打开后恢复第一张图握手</p>'),
       [recovering, persistent], `(() => {
         const drawer = document.querySelector('details.drawer');
@@ -4039,11 +4144,28 @@ try {
       passed: recovered.passed && bothViewports && !recovered.violations.some(v =>
         v.check === 'interactive-iframe-missing' || v.detail.includes('recovery fixture must keep the same positive iframe width')),
     }, [{ diagramId: recovering.id, viewId: 'third', layoutPhase: 'drawers-open', action: 'tab', iframeWidth: 1022 }]);
-  }
+  }, { cost: 210 });
 
-  const failed = results.filter(r => !r.passed);
-  console.log(JSON.stringify({ total: results.length, passed: results.length - failed.length, failed: failed.length, results }, null, 2));
-  process.exitCode = failed.length ? 1 : 0;
+  if (options.shardPlan) console.log(JSON.stringify(cases.planShards(options.shardPlan)));
+  else suiteReceipt = await cases.run(options);
+};
+try {
+  if (!options.shardPlan && typeof withBrowser === 'function') {
+    await withBrowser({ onClose: result => { hostLifecycle = result; } }, run);
+  } else {
+    await run(null);
+  }
+  if (suiteReceipt) {
+    const { results, schedule, subprocessTemp } = suiteReceipt;
+    const failed = results.filter(r => !r.passed);
+    console.log(JSON.stringify({
+      total: results.length, passed: results.length - failed.length, failed: failed.length,
+      results, hostLifecycle, schedule, subprocessTemp,
+      ...(options.shard && { shard: options.shard, browserVersion }),
+      diagnostics: { browserUnverified: browserDiagnostics },
+    }, null, 2));
+    process.exitCode = suiteReceipt.cancelled || failed.length ? 1 : 0;
+  }
 } finally {
-  rmSync(workRoot, { recursive: true, force: true });
+  rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

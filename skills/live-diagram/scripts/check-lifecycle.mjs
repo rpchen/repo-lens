@@ -13,12 +13,15 @@
  * CLI: node scripts/check-lifecycle.mjs <diagram.html> [--browser <exe>] [--out <receipt.json>]
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { isMainModule } from './lib/is-main.mjs';
 import {
   CdpSession,
+  withBrowser,
+  evalInBrowser,
   discoverBrowser,
   formatUnverifiedCliReceipt,
   launchBrowser,
@@ -26,6 +29,7 @@ import {
   sha256File,
   terminateBrowserAndCleanProfile,
   writeReceiptSafe,
+  pollPageCondition, waitForPageCondition,
 } from './lib/cdp-browser.mjs';
 import {
   SELF_LOOP_MIN_BULGE,
@@ -983,7 +987,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       document.activeElement?.blur?.();
     })()`, sessionId, 5000);
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 4, y: 4 }, sessionId, 5000);
-    await new Promise(r => setTimeout(r, 40));
+    await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('.svg-stage')?.scrollLeft === 0`, 1000);
 
     const boxA = await getElementClientCenter(session, sessionId, panelOverview.id, idA);
     const boxB = await getElementClientCenter(session, sessionId, panelOverview.id, idB);
@@ -996,7 +1000,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
       elA.focus();
     })()`, sessionId, 5000);
-    await new Promise(r => setTimeout(r, 30));
+    await waitForPageCondition(session, sessionId, `Boolean(document.querySelector('#node-popover:not([hidden])')) && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')?.getAttribute('aria-expanded') === 'true' && document.activeElement === document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')`, 1000);
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxB.cx, y: boxB.cy }, sessionId, 5000);
     await new Promise(r => setTimeout(r, 150));
     const focusGuardObs = await session.eval(`(() => {
@@ -1043,70 +1047,129 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       document.activeElement?.blur?.();
     })()`, sessionId, 5000);
-    await new Promise(r => setTimeout(r, 30));
+    await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
+
+    async function observeSweep(run) {
+      const finishSweep = () => session.eval(`(() => {
+        const finish = globalThis.__ldLifecycleSweep;
+        delete globalThis.__ldLifecycleSweep;
+        return finish?.();
+      })()`, sessionId, 5000);
+      try {
+        await run();
+      } catch (error) {
+        // A disconnected session can also reject cleanup. Preserve the first error.
+        await finishSweep().catch(() => {});
+        throw error;
+      }
+      return finishSweep();
+    }
 
     // (b) Fast <35ms sweep across A onto blank background -> A aria-expanded stays 'false' throughout
     const boxA2 = await getElementClientCenter(session, sessionId, panelOverview.id, idA);
     if (boxA2) {
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 15));
-      const midExpanded = await session.eval(`document.querySelector('#${panelOverview.id} [data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']')?.getAttribute('aria-expanded')`, sessionId, 5000);
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 120));
-      const postExpanded = await session.eval(`document.querySelector('#${panelOverview.id} [data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']')?.getAttribute('aria-expanded')`, sessionId, 5000);
-      if (midExpanded !== 'false' || postExpanded !== 'false') {
+      const sweepObs = await observeSweep(async () => {
+        await session.eval(`(() => {
+          const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
+          const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
+          let enterAt = null;
+          let leaveAt = null;
+          let everExpanded = elA.getAttribute('aria-expanded') === 'true';
+          const onEnter = () => { enterAt = performance.now(); };
+          const onLeave = () => { leaveAt = performance.now(); };
+          // Old values also catch an open and close delivered in the same mutation batch.
+          const observeExpansion = changes => {
+            everExpanded ||= elA.getAttribute('aria-expanded') === 'true'
+              || changes.some(change => change.oldValue === 'true');
+          };
+          const observer = new MutationObserver(observeExpansion);
+          observer.observe(elA, { attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true });
+          elA.addEventListener('pointerenter', onEnter);
+          elA.addEventListener('pointerleave', onLeave);
+          globalThis.__ldLifecycleSweep = () => {
+            observeExpansion(observer.takeRecords());
+            observer.disconnect();
+            elA.removeEventListener('pointerenter', onEnter);
+            elA.removeEventListener('pointerleave', onLeave);
+            return { enteredA: enterAt !== null, everExpanded, postExpanded: elA.getAttribute('aria-expanded'), enterAt, leaveAt };
+          };
+        })()`, sessionId, 5000);
+        // Keep CDP reads outside the hover window.
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
+        await new Promise(r => setTimeout(r, 15));
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
+        await new Promise(r => setTimeout(r, 120));
+      });
+      if (!sweepObs?.enteredA || sweepObs.everExpanded || sweepObs.postExpanded !== 'false') {
         violations.push({
           viewId,
           check: 'popover-usability',
-          detail: `fast <35ms sweep across "${idA}" triggered preview unexpectedly (mid=${midExpanded}, post=${postExpanded})`,
+          detail: `fast <35ms sweep across "${idA}" triggered preview unexpectedly (${JSON.stringify(sweepObs)})`,
         });
       }
 
       // (b2) Active preview on A -> leave A -> fast <35ms sweep across uncovered neighbor B -> exit to blank -> wait 260ms -> MUST close cleanly
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxA2.cx, y: boxA2.cy }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 130));
-      const sweepSetup = await session.eval(`(() => {
-        const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
-        const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
-        const pop = document.getElementById('node-popover');
-        const openedA = Boolean(pop && !pop.hidden && elA?.getAttribute('aria-expanded') === 'true');
-        const candidates = [...panel.querySelectorAll('[data-item-id].state-node, [data-item-id].tr-trigger')].filter(el => el !== elA);
-        let targetId = null;
-        let cx = 0;
-        let cy = 0;
-        for (const cand of candidates) {
-          const shp = cand.querySelector('rect.card-bg, rect.edge-pill') || cand;
-          const r = shp.getBoundingClientRect();
-          const tx = r.left + r.width / 2;
-          const ty = r.top + r.height / 2;
-          if (tx >= 4 && tx <= window.innerWidth - 4 && ty >= 4 && ty <= window.innerHeight - 4) {
-            const hit = document.elementFromPoint(tx, ty);
-            if (hit && cand.contains(hit)) {
-              targetId = cand.getAttribute('data-item-id');
-              cx = tx;
-              cy = ty;
-              break;
+      await waitForPageCondition(session, sessionId, `Boolean(document.querySelector('#node-popover:not([hidden])')) && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')?.getAttribute('aria-expanded') === 'true'`, 1000);
+      let sweepSetup;
+      const sweepCloseObs = await observeSweep(async () => {
+        sweepSetup = await session.eval(`(() => {
+          const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
+          const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
+          const pop = document.getElementById('node-popover');
+          const openedA = Boolean(pop && !pop.hidden && elA?.getAttribute('aria-expanded') === 'true');
+          const candidates = [...panel.querySelectorAll('[data-item-id].state-node, [data-item-id].tr-trigger')].filter(el => el !== elA);
+          for (const cand of candidates) {
+            const shp = cand.querySelector('rect.card-bg, rect.edge-pill') || cand;
+            const r = shp.getBoundingClientRect();
+            const tx = r.left + r.width / 2;
+            const ty = r.top + r.height / 2;
+            if (tx >= 4 && tx <= window.innerWidth - 4 && ty >= 4 && ty <= window.innerHeight - 4) {
+              const hit = document.elementFromPoint(tx, ty);
+              if (hit && cand.contains(hit)) {
+                let enterAt = null;
+                let leaveAt = null;
+                let hoveredBOnEnter = false;
+                const onEnter = () => {
+                  enterAt = performance.now();
+                  hoveredBOnEnter = cand.matches(':hover');
+                };
+                const onLeave = () => { leaveAt = performance.now(); };
+                cand.addEventListener('pointerenter', onEnter);
+                cand.addEventListener('pointerleave', onLeave);
+                globalThis.__ldLifecycleSweep = () => {
+                  cand.removeEventListener('pointerenter', onEnter);
+                  cand.removeEventListener('pointerleave', onLeave);
+                  return {
+                    hidden: Boolean(document.getElementById('node-popover')?.hidden),
+                    aExp: elA?.getAttribute('aria-expanded'),
+                    bExp: cand.getAttribute('aria-expanded'),
+                    enteredB: enterAt !== null,
+                    hoveredBOnEnter,
+                    enterAt,
+                    leaveAt,
+                  };
+                };
+                return { openedA, targetId: cand.getAttribute('data-item-id'), cx: tx, cy: ty };
+              }
             }
           }
+          return { openedA, targetId: null };
+        })()`, sessionId, 5000);
+        if (sweepSetup?.targetId) {
+          await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sweepSetup.cx, y: sweepSetup.cy }, sessionId, 5000);
+          await new Promise(r => setTimeout(r, 15));
+          await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
+          await new Promise(r => setTimeout(r, 260));
         }
-        return { openedA, targetId, cx, cy };
-      })()`, sessionId, 5000);
+      });
       if (sweepSetup?.targetId) {
-        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sweepSetup.cx, y: sweepSetup.cy }, sessionId, 5000);
-        await new Promise(r => setTimeout(r, 15));
-        const hoveredB = await session.eval(`Boolean(document.querySelector('#${panelOverview.id} [data-item-id=' + JSON.stringify(${JSON.stringify(sweepSetup.targetId)}) + ']')?.matches(':hover'))`, sessionId, 5000);
-        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
-        await new Promise(r => setTimeout(r, 260));
-        const sweepCloseObs = await session.eval(`(() => ({
-          hidden: Boolean(document.getElementById('node-popover')?.hidden),
-          aExp: document.querySelector('#${panelOverview.id} [data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']')?.getAttribute('aria-expanded'),
-          bExp: document.querySelector('#${panelOverview.id} [data-item-id=' + JSON.stringify(${JSON.stringify(sweepSetup.targetId)}) + ']')?.getAttribute('aria-expanded'),
-        }))()`, sessionId, 5000);
-        if (!sweepSetup.openedA || !hoveredB || !sweepCloseObs?.hidden || sweepCloseObs.aExp !== 'false' || sweepCloseObs.bExp !== 'false') {
+        if (!sweepSetup.openedA || !sweepCloseObs?.enteredB || !sweepCloseObs.hoveredBOnEnter
+            || !sweepCloseObs.hidden || sweepCloseObs.aExp !== 'false' || sweepCloseObs.bExp !== 'false') {
           violations.push({
             viewId,
             check: 'popover-usability',
-            detail: `fast <35ms sweep across neighbor "${sweepSetup.targetId}" stranded previous preview "${idA}" (${JSON.stringify({ openedA: sweepSetup.openedA, hoveredB, sweepCloseObs })})`,
+            detail: `fast <35ms sweep across neighbor "${sweepSetup.targetId}" stranded previous preview "${idA}" (${JSON.stringify({ openedA: sweepSetup.openedA, sweepCloseObs })})`,
           });
         }
       } else {
@@ -1148,7 +1211,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       }
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 6, y: 6 }, sessionId, 5000);
       await session.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.activeElement?.blur?.();`, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 30));
+      await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
     }
 
     // (d) Click A to pin -> verify pinned tag -> Tab away & Shift+Tab back preserves pinned -> pointerleave >220ms keeps open -> second click closes
@@ -1156,7 +1219,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
     if (boxA3) {
       await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: boxA3.cx, y: boxA3.cy, button: 'left', clickCount: 1 }, sessionId, 5000);
       await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: boxA3.cx, y: boxA3.cy, button: 'left', clickCount: 1 }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 30));
+      await waitForPageCondition(session, sessionId, `Boolean(document.querySelector('#node-popover:not([hidden])')) && document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')?.getAttribute('aria-expanded') === 'true' && document.getElementById('pop-pin-tag')?.hidden === false`, 1000);
 
       const pinCheck = await session.eval(`(() => {
         const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
@@ -1196,7 +1259,7 @@ async function verifyDualPopoverTrajectory(session, sessionId, panelOverview) {
       })()`, sessionId, 5000);
       await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, sessionId, 5000);
       await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 40));
+      await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.getElementById(${JSON.stringify(panelOverview.id)})?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(idA))} + ']')`, 1000);
       const escObs = await session.eval(`(() => {
         const panel = document.getElementById(${JSON.stringify(panelOverview.id)});
         const elA = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(idA)}) + ']');
@@ -1286,7 +1349,7 @@ async function inspectNarrowReadabilityAndEscape(session, sessionId, label, pane
     let clippedVerifiedCount = 0;
     let linkedTargetCount = 0;
     for (const target of targetPairs) {
-      const offscreenAnchor = await session.eval(`(() => {
+      const offscreenAnchor = await session.eval(`(async () => {
         const panel = document.getElementById(${JSON.stringify(setup.panelId)});
         const stage = panel.querySelector('.svg-stage');
         const pick = panel.querySelector('[data-item-id=' + JSON.stringify(${JSON.stringify(target.id)}) + ']');
@@ -1299,15 +1362,22 @@ async function inspectNarrowReadabilityAndEscape(session, sessionId, label, pane
         pick.focus();
         const pop = document.getElementById('node-popover');
         const link = pop?.querySelector('a.pop-source-link');
-        if (link) link.focus();
+        if (link) {
+          link.focus();
+        } else if (!indexHasLink) {
+          // Unlinked previews close on scroll unless the trigger pins them first.
+          pick.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        }
         const maxScroll = stage.scrollWidth - stage.clientWidth;
         stage.scrollLeft = maxScroll;
-        const sr = stage.getBoundingClientRect();
+        let sr = stage.getBoundingClientRect();
         let pr = pick.getBoundingClientRect();
         if (!(pr.right < sr.left + 8 || pr.left > sr.right - 8)) {
           stage.scrollLeft = 0;
-          pr = pick.getBoundingClientRect();
         }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        pr = pick.getBoundingClientRect();
+        sr = stage.getBoundingClientRect();
         const clippedBeforeEsc = pr.right < sr.left + 8 || pr.left > sr.right - 8;
         const linkHref = link?.getAttribute('href') || '';
         const hasValidLinkHref = Boolean(link && link.hasAttribute('href') && linkHref.trim().length > 0 && expectedHrefs.includes(linkHref));
@@ -1351,7 +1421,15 @@ async function inspectNarrowReadabilityAndEscape(session, sessionId, label, pane
         }
         await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, sessionId, 5000);
         await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, sessionId, 5000);
-        await new Promise(r => setTimeout(r, 40));
+        await waitForPageCondition(session, sessionId, `(() => {
+          const panel = document.getElementById(${JSON.stringify(setup.panelId)});
+          const stage = panel?.querySelector('.svg-stage');
+          const trigger = panel?.querySelector('[data-item-id=' + ${JSON.stringify(JSON.stringify(offscreenAnchor.itemId))} + ']');
+          if (!stage || !trigger || document.activeElement !== trigger || !document.getElementById('node-popover')?.hidden) return false;
+          const r = trigger.getBoundingClientRect();
+          const s = stage.getBoundingClientRect();
+          return r.right >= Math.max(s.left + 4, 0) && r.left <= Math.min(s.right - 4, innerWidth);
+        })()`, 1000);
 
         const afterEsc = await session.eval(`(() => {
           const panel = document.getElementById(${JSON.stringify(setup.panelId)});
@@ -1380,7 +1458,7 @@ async function inspectNarrowReadabilityAndEscape(session, sessionId, label, pane
         }
       }
       await session.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.activeElement?.blur?.();`, sessionId, 5000);
-      await new Promise(r => setTimeout(r, 30));
+      await waitForPageCondition(session, sessionId, `Boolean(document.getElementById('node-popover')?.hidden) && document.activeElement === document.body`, 1000);
     }
 
     if (setup.scrollRange > 200 && (clippedVerifiedCount < targetPairs.length || (linkedTargetCount > 0 && clippedVerifiedCount < linkedTargetCount))) {
@@ -1404,7 +1482,6 @@ function buildEmbeddedHostHtml(diagramUrl, diagramId, initialWidth = 960) {
   iframe { width: 100%; height: 320px; border: 0; display: block; overflow: hidden; }
 </style></head>
 <body>
-  <div id="wrap"><iframe id="f" src="${diagramUrl}"></iframe></div>
   <script>
     window.__rprReadies = [];
     window.__rprResizes = [];
@@ -1426,6 +1503,7 @@ function buildEmbeddedHostHtml(diagramUrl, diagramId, initialWidth = 960) {
       f.style.overflow = h > 2400 ? 'auto' : 'hidden';
     });
   </script>
+  <div id="wrap"><iframe id="f" src="${diagramUrl}"></iframe></div>
 </body>
 </html>`;
 }
@@ -1461,22 +1539,12 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
     };
   }
 
-  const profileDir = mkdtempSync(join(tmpdir(), 'live-diagram-lifecycle-profile-'));
-  let child = null;
-  let session = null;
-  try {
-    const launched = await launchBrowser(browserExe, profileDir);
-    child = launched.child;
-    session = new CdpSession(launched.browserWsUrl);
-    await session.connect(10000);
-
-    const { targetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
-    const { sessionId } = await session.send('Target.attachToTarget', { targetId, flatten: true }, undefined, 10000);
-    await session.send('Page.enable', {}, sessionId, 10000);
-    await session.send('Runtime.enable', {}, sessionId, 10000);
-    await session.send('Emulation.setDeviceMetricsOverride', { width: 1680, height: 1080, deviceScaleFactor: 1, mobile: false }, sessionId, 10000);
-
-    await session.send('Network.enable', {}, sessionId, 10000);
+  const run = async (session, sessionId, profileDir, host, lease) => {
+    const navigate = async (url, timeoutMs = 15000) => {
+      if (lease) return lease.navigate(sessionId, url, { timeoutMs });
+      const loaded = session.waitForEvent('Page.loadEventFired', timeoutMs);
+      await Promise.all([loaded, session.send('Page.navigate', { url }, sessionId, timeoutMs)]);
+    };
     const fontNetworkFailures = [];
     session.onEvent('Network.loadingFailed', (params, sid) => {
       if (sid === sessionId && params?.type === 'Font') {
@@ -1489,11 +1557,7 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
       if (sId === sessionId) runtimeErrors.push(params.exceptionDetails?.text || 'uncaught exception');
     });
 
-    const loadPromise = session.waitForEvent('Page.loadEventFired', 15000);
-    await Promise.all([
-      loadPromise,
-      session.send('Page.navigate', { url: pathToFileURL(absPath).href }, sessionId, 15000),
-    ]);
+    await navigate(pathToFileURL(absPath).href);
     const fontTimeoutMs = Number.isFinite(opts.fontTimeoutMs) ? opts.fontTimeoutMs : 5000;
     const fontError = await checkDiagramFonts(session, sessionId, fontTimeoutMs, fontNetworkFailures);
     if (fontError) {
@@ -1585,7 +1649,7 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
             const btn = document.querySelector('.tab-btn[aria-controls=' + JSON.stringify(${JSON.stringify(panelOv.id)}) + ']');
             if (btn) btn.click();
           })()`, sessionId, 5000);
-          await new Promise(r => setTimeout(r, 40));
+          await waitForPageCondition(session, sessionId, `document.getElementById(${JSON.stringify(panelOv.id)})?.classList.contains('is-active')`, 1000);
         }
 
         const viewData = await extractActiveLifecycleViewData(session, sessionId, panelOv.domIndex);
@@ -1675,30 +1739,29 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
       allViolations.push(...narrowResp.violations);
 
       // No-JS responsive cold load across boundary widths
-      const { targetId: noJsId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
-      try {
-        const { sessionId: noJsSid } = await session.send('Target.attachToTarget', { targetId: noJsId, flatten: true }, undefined, 10000);
-        await session.send('Page.enable', {}, noJsSid, 10000);
-        await session.send('Runtime.enable', {}, noJsSid, 10000);
-        await session.send('Emulation.setScriptExecutionDisabled', { value: true }, noJsSid, 10000);
+      const inspectNoJs = async (noJsSession, noJsSid, noJsLease) => {
         const testWidths = [];
         for (const bp of breakpoints) {
           if (bp > 0) testWidths.push(bp - 1, bp);
           else testWidths.push(390);
         }
         for (const w of testWidths) {
-          await session.send('Emulation.setDeviceMetricsOverride', { width: w, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSid, 10000);
-          const loaded = session.waitForEvent('Page.loadEventFired', 15000);
-          await Promise.all([
-            loaded,
-            session.send('Page.navigate', { url: pathToFileURL(absPath).href }, noJsSid, 15000),
-          ]);
+          await noJsSession.send('Emulation.setDeviceMetricsOverride', { width: w, height: 960, deviceScaleFactor: 1, mobile: false }, noJsSid, 10000);
+          if (noJsLease) {
+            await noJsLease.navigate(noJsSid, pathToFileURL(absPath).href);
+          } else {
+            const loaded = noJsSession.waitForEvent('Page.loadEventFired', 15000);
+            await Promise.all([
+              loaded,
+              noJsSession.send('Page.navigate', { url: pathToFileURL(absPath).href }, noJsSid, 15000),
+            ]);
+          }
           let expIdx = 0;
           for (let b = 0; b < breakpoints.length; b += 1) {
             if (w >= breakpoints[b]) expIdx = b;
           }
           const expId = sortedPanels[expIdx].id;
-          const obs = await session.eval(`(() => {
+          const obs = await noJsSession.eval(`(() => {
             const visible = [...document.querySelectorAll('.view-panel')].filter(p => getComputedStyle(p).display !== 'none').map(p => p.id);
             return { hasDataJs: document.documentElement.hasAttribute('data-js'), visible };
           })()`, noJsSid, 5000);
@@ -1710,8 +1773,29 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
             });
           }
         }
-      } finally {
-        try { await session.send('Target.closeTarget', { targetId: noJsId }, undefined, 5000); } catch {}
+      };
+      const disableScripts = (noJsSession, sid) =>
+        noJsSession.send('Emulation.setScriptExecutionDisabled', { value: true }, sid, 10000);
+      if (host) {
+        // A simultaneously attached No-JS page always has its own transport and context.
+        await host.withPage({
+          beforeNavigate: disableScripts,
+          fallback: () => evalInBrowser(absPath, null, {
+            browserPath: browserExe, beforeNavigate: disableScripts,
+            run: inspectNoJs,
+          }),
+        }, inspectNoJs);
+      } else {
+        const { targetId: noJsId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
+        try {
+          const { sessionId: noJsSid } = await session.send('Target.attachToTarget', { targetId: noJsId, flatten: true }, undefined, 10000);
+          await session.send('Page.enable', {}, noJsSid, 10000);
+          await session.send('Runtime.enable', {}, noJsSid, 10000);
+          await disableScripts(session, noJsSid);
+          await inspectNoJs(session, noJsSid);
+        } finally {
+          try { await session.send('Target.closeTarget', { targetId: noJsId }, undefined, 5000); } catch {}
+        }
       }
     }
 
@@ -1720,17 +1804,20 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
       const hostHtmlPath = join(profileDir, '__embedded-lifecycle-host.html');
       writeFileSync(hostHtmlPath, buildEmbeddedHostHtml(pathToFileURL(absPath).href, overview.diagramId, 960), 'utf8');
       await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 960, deviceScaleFactor: 1, mobile: false }, sessionId, 10000);
-      const hostLoad = session.waitForEvent('Page.loadEventFired', 15000);
-      await Promise.all([
-        hostLoad,
-        session.send('Page.navigate', { url: pathToFileURL(hostHtmlPath).href }, sessionId, 15000),
-      ]);
+      await navigate(pathToFileURL(hostHtmlPath).href);
       for (const ew of [960, 500, 390, 960]) {
         const embState = await session.eval(`(async () => {
           const wrap = document.getElementById('wrap');
           const f = document.getElementById('f');
           wrap.style.width = '${ew}px';
-          await new Promise(r => setTimeout(r, 150));
+          await (${pollPageCondition})(() => {
+            const shell = f.contentDocument?.querySelector('.diagram-shell');
+            const lastHeight = window.__rprResizes.at(-1);
+            if (!shell || !lastHeight || f.contentWindow.innerWidth !== ${ew}) return false;
+            const height = f.getBoundingClientRect().height;
+            return Math.abs(lastHeight - shell.getBoundingClientRect().height) <= 4
+              && Math.abs(height - Math.min(lastHeight, ${EMBEDDED_MAX_HEIGHT})) <= 1;
+          }, 1500);
           const doc = f.contentDocument;
           if (!doc) return { error: 'no-frame-doc' };
           const shell = doc.querySelector('.diagram-shell');
@@ -1760,7 +1847,7 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
           // Verify rpr-theme-change & rpr-view-change honoring (parent -> child)
           f.contentWindow.postMessage({ type: 'rpr-theme-change', theme: 'dark' }, '*');
           f.contentWindow.postMessage({ type: 'rpr-view-change', view: 'audit' }, '*');
-          await new Promise(r => setTimeout(r, 30));
+          await (${pollPageCondition})(() => doc.documentElement.dataset.theme === 'dark' && doc.documentElement.dataset.view === 'audit', 1000);
           const themeOk = doc.documentElement.dataset.theme === 'dark';
           const viewOk = doc.documentElement.dataset.view === 'audit';
           return {
@@ -1827,8 +1914,48 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
       violations: allViolations,
       advisories: allAdvisories,
     };
+  };
+
+  const runCold = async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'live-diagram-lifecycle-profile-'));
+    let child = null;
+    let session = null;
+    try {
+      const launched = await launchBrowser(browserExe, profileDir);
+      child = launched.child;
+      session = new CdpSession(launched.browserWsUrl);
+      await session.connect(10000);
+
+      const { targetId } = await session.send('Target.createTarget', { url: 'about:blank' }, undefined, 10000);
+      const { sessionId } = await session.send('Target.attachToTarget', { targetId, flatten: true }, undefined, 10000);
+      await session.send('Page.enable', {}, sessionId, 10000);
+      await session.send('Runtime.enable', {}, sessionId, 10000);
+      await session.send('Emulation.setDeviceMetricsOverride', { width: 1680, height: 1080, deviceScaleFactor: 1, mobile: false }, sessionId, 10000);
+
+      await session.send('Network.enable', {}, sessionId, 10000);
+      return await run(session, sessionId, profileDir, null);
+    } catch (err) {
+      child ??= err?.child;
+      throw err;
+    } finally {
+      await terminateBrowserAndCleanProfile(child, session, profileDir);
+    }
+  };
+
+  try {
+    return await withBrowser({ ...opts, browserPath: browserExe }, host => {
+      if (!host) return runCold();
+      return host.lease(async lease => {
+        const { sessionId } = await lease.newPage({ viewport: { width: 1680, height: 1080 }, enableNetwork: true });
+        const work = mkdtempSync(join(host.profileDir, 'check-'));
+        try {
+          return await run(lease.session, sessionId, work, host, lease);
+        } finally {
+          await rm(work, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => {});
+        }
+      }, { fallback: runCold });
+    });
   } catch (err) {
-    if (!child && err?.child) child = err.child;
     return {
       status: 'UNVERIFIED',
       reason: 'runtime-error',
@@ -1838,8 +1965,6 @@ export async function verifyLifecycleDiagram(diagramPath, opts = {}) {
       detail: err.message,
       violations: [],
     };
-  } finally {
-    await terminateBrowserAndCleanProfile(child, session, profileDir);
   }
 }
 
