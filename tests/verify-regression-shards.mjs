@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const shardCount = 3;
 const suites = [
-  { id: 'live', results: 57, geometry: 68, script: '../skills/live-diagram/scripts/test-live-diagram.mjs' },
+  { id: 'live', results: 58, geometry: 68, script: '../skills/live-diagram/scripts/test-live-diagram.mjs' },
   { id: 'interactive', results: 240, geometry: 0, script: '../skills/repo-product-research/scripts/test-interactive-diagrams.mjs' },
 ];
 const receiptDir = process.argv[2];
